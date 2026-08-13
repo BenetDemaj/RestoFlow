@@ -1,0 +1,233 @@
+package com.pulse.orders.domain;
+
+import com.pulse.tenants.domain.Tenant;
+import jakarta.persistence.*;
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+@Entity
+@Table(name = "orders")
+public class Order {
+
+    /**
+     * PA @UuidGenerator me qëllim.
+     *
+     * ID-ja vjen nga pajisja: handheld-i e krijon porosinë pa lidhje
+     * interneti dhe i jep identitet menjëherë. Kur sinkronizohet, ne
+     * e ruajmë të njëjtin ID — prandaj ritentimi nuk krijon dublikatë.
+     */
+    @Id
+    @Column(nullable = false, updatable = false)
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "tenant_id", nullable = false)
+    private Tenant tenant;
+
+    @Column(name = "location_id", nullable = false)
+    private UUID locationId;
+
+    @Column(name = "order_number", nullable = false)
+    private long orderNumber;
+
+    @Column(name = "business_date", nullable = false)
+    private LocalDate businessDate;
+
+    @Column(name = "table_id")
+    private UUID tableId;
+
+    @Column(name = "order_type", nullable = false, length = 20)
+    private String orderType = "DINE_IN";
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private OrderStatus status = OrderStatus.OPEN;
+
+    @Column(name = "waiter_id")
+    private UUID waiterId;
+
+    @Column(name = "guest_count")
+    private Integer guestCount;
+
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal subtotal = BigDecimal.ZERO;
+
+    @Column(name = "discount_total", nullable = false, precision = 12, scale = 2)
+    private BigDecimal discountTotal = BigDecimal.ZERO;
+
+    @Column(name = "tax_total", nullable = false, precision = 12, scale = 2)
+    private BigDecimal taxTotal = BigDecimal.ZERO;
+
+    @Column(name = "tip_total", nullable = false, precision = 12, scale = 2)
+    private BigDecimal tipTotal = BigDecimal.ZERO;
+
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal total = BigDecimal.ZERO;
+
+    @Column(name = "cost_total", nullable = false, precision = 12, scale = 4)
+    private BigDecimal costTotal = BigDecimal.ZERO;
+
+    @Column(name = "opened_at", nullable = false)
+    private OffsetDateTime openedAt = OffsetDateTime.now();
+
+    @Column(name = "sent_at")
+    private OffsetDateTime sentAt;
+
+    @Column(name = "closed_at")
+    private OffsetDateTime closedAt;
+
+    @Column(name = "cancelled_by")
+    private UUID cancelledBy;
+
+    @Column(name = "cancelled_reason", columnDefinition = "text")
+    private String cancelledReason;
+
+    @Column(name = "client_created_at")
+    private OffsetDateTime clientCreatedAt;
+
+    @Column(name = "synced_at")
+    private OffsetDateTime syncedAt;
+
+    @Column(name = "device_id")
+    private UUID deviceId;
+
+    @Column(name = "idempotency_key", length = 80)
+    private String idempotencyKey;
+
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL,
+            orphanRemoval = true, fetch = FetchType.LAZY)
+    private List<OrderItem> items = new ArrayList<>();
+
+    @Version
+    @Column(nullable = false)
+    private int version;
+
+    @CreationTimestamp
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private OffsetDateTime createdAt;
+
+    @UpdateTimestamp
+    @Column(name = "updated_at", nullable = false)
+    private OffsetDateTime updatedAt;
+
+    protected Order() {
+    }
+
+    public Order(UUID id, Tenant tenant, UUID locationId, long orderNumber,
+                 LocalDate businessDate, UUID waiterId) {
+        this.id = id;
+        this.tenant = tenant;
+        this.locationId = locationId;
+        this.orderNumber = orderNumber;
+        this.businessDate = businessDate;
+        this.waiterId = waiterId;
+        this.syncedAt = OffsetDateTime.now();
+    }
+
+    public void setTable(UUID tableId, Integer guestCount) {
+        this.tableId = tableId;
+        this.guestCount = guestCount;
+    }
+
+    public void setOrderType(String orderType) {
+        if (orderType != null) this.orderType = orderType;
+    }
+
+    public void setOfflineMetadata(OffsetDateTime clientCreatedAt, UUID deviceId,
+                                   String idempotencyKey) {
+        this.clientCreatedAt = clientCreatedAt;
+        this.deviceId = deviceId;
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public void addItem(OrderItem item) {
+        items.add(item);
+    }
+
+    /** Rillogarit totalet nga rreshtat aktivë. Taksat vijnë më vonë. */
+    public void recalculate() {
+        BigDecimal newSubtotal = BigDecimal.ZERO;
+        BigDecimal newCost = BigDecimal.ZERO;
+
+        for (OrderItem item : items) {
+            if (item.getStatus() == OrderItemStatus.VOID) {
+                continue;
+            }
+            newSubtotal = newSubtotal.add(item.getLineTotal());
+            newCost = newCost.add(item.getUnitCost().multiply(item.getQuantity()));
+        }
+
+        this.subtotal = newSubtotal;
+        this.costTotal = newCost;
+        this.total = newSubtotal.subtract(discountTotal).add(taxTotal);
+    }
+
+    /**
+     * Kostoja reale e përbërësve, e ngrirë në çastin e dërgimit.
+     * Nuk rillogaritet kurrë më vonë — prandaj raporti i marzhit
+     * mbetet i saktë edhe pasi çmimet e furnitorëve ndryshojnë.
+     */
+    public void applyCost(BigDecimal cost) {
+        this.costTotal = cost == null ? BigDecimal.ZERO : cost;
+    }
+
+    /**
+     * Dërgimi në kuzhinë — çasti kur stoku zbritet.
+     * Kthen false nëse porosia ishte tashmë e dërguar, që thirrja
+     * e dyfishtë të mos zbresë stokun dy herë.
+     */
+    public boolean markSent() {
+        if (status != OrderStatus.OPEN) {
+            return false;
+        }
+        this.status = OrderStatus.SENT;
+        this.sentAt = OffsetDateTime.now();
+        for (OrderItem item : items) {
+            item.markSent();
+        }
+        return true;
+    }
+
+    public void close() {
+        this.status = OrderStatus.CLOSED;
+        this.closedAt = OffsetDateTime.now();
+    }
+
+    public void cancel(UUID userId, String reason) {
+        this.status = OrderStatus.CANCELLED;
+        this.cancelledBy = userId;
+        this.cancelledReason = reason;
+        this.closedAt = OffsetDateTime.now();
+    }
+
+    public boolean isSent() {
+        return sentAt != null;
+    }
+
+    public UUID getId() { return id; }
+    public Tenant getTenant() { return tenant; }
+    public UUID getLocationId() { return locationId; }
+    public long getOrderNumber() { return orderNumber; }
+    public LocalDate getBusinessDate() { return businessDate; }
+    public UUID getTableId() { return tableId; }
+    public String getOrderType() { return orderType; }
+    public OrderStatus getStatus() { return status; }
+    public UUID getWaiterId() { return waiterId; }
+    public Integer getGuestCount() { return guestCount; }
+    public BigDecimal getSubtotal() { return subtotal; }
+    public BigDecimal getDiscountTotal() { return discountTotal; }
+    public BigDecimal getTaxTotal() { return taxTotal; }
+    public BigDecimal getTotal() { return total; }
+    public BigDecimal getCostTotal() { return costTotal; }
+    public OffsetDateTime getOpenedAt() { return openedAt; }
+    public OffsetDateTime getSentAt() { return sentAt; }
+    public OffsetDateTime getClosedAt() { return closedAt; }
+    public List<OrderItem> getItems() { return List.copyOf(items); }
+}

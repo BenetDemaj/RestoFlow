@@ -1,0 +1,317 @@
+package com.pulse.orders.service;
+
+import com.pulse.inventory.service.RecipeResolver.OrderLine;
+import com.pulse.menu.domain.Modifier;
+import com.pulse.menu.domain.Product;
+import com.pulse.menu.domain.ProductVariant;
+import com.pulse.menu.repository.ModifierGroupRepository;
+import com.pulse.menu.repository.ProductRepository;
+import com.pulse.orders.api.CreateOrderRequest;
+import com.pulse.orders.domain.Order;
+import com.pulse.orders.domain.OrderItem;
+import com.pulse.orders.domain.OrderItemModifier;
+import com.pulse.orders.domain.OrderItemStatus;
+import com.pulse.orders.domain.OutboxEvent;
+import com.pulse.orders.repository.OrderCounterRepository;
+import com.pulse.orders.repository.OrderRepository;
+import com.pulse.orders.repository.OutboxRepository;
+import com.pulse.shared.api.ResourceNotFoundException;
+import com.pulse.tenants.domain.Location;
+import com.pulse.tenants.domain.Tenant;
+import com.pulse.tenants.repository.LocationRepository;
+import com.pulse.tenants.repository.TenantRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.pulse.inventory.service.StockService;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+public class OrderService {
+
+    private final OrderRepository orders;
+    private final OrderCounterRepository counters;
+    private final OutboxRepository outbox;
+    private final ProductRepository products;
+    private final ModifierGroupRepository modifierGroups;
+    private final LocationRepository locations;
+    private final TenantRepository tenants;
+    private final StockService stock;
+
+    public OrderService(OrderRepository orders, OrderCounterRepository counters,
+                        OutboxRepository outbox, ProductRepository products,
+                        ModifierGroupRepository modifierGroups,
+                        LocationRepository locations, TenantRepository tenants,
+                        StockService stock) {
+        this.orders = orders;
+        this.counters = counters;
+        this.outbox = outbox;
+        this.products = products;
+        this.modifierGroups = modifierGroups;
+        this.locations = locations;
+        this.tenants = tenants;
+        this.stock = stock;
+    }
+
+    /**
+     * KRIJIMI I POROSISË.
+     *
+     * Idempotenca: nëse handheld-i e ritenton pas një ndërprerjeje,
+     * kthejmë porosinë ekzistuese në vend që të krijojmë dublikatë.
+     * Kjo është mbrojtja që e bën offline-in të sigurt.
+     */
+    @Transactional
+    public Order create(UUID tenantId, UUID userId, CreateOrderRequest request) {
+
+        if (request.idempotencyKey() != null) {
+            Optional<Order> existing = orders.findByTenantIdAndIdempotencyKey(
+                    tenantId, request.idempotencyKey());
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+        }
+
+        Location location = locations.findByIdAndTenantId(request.locationId(), tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Lokacioni nuk u gjet: " + request.locationId()));
+
+        Tenant tenant = tenants.getReferenceById(tenantId);
+
+        // Dita e punës nga ora e restorantit, jo e serverit.
+        LocalDate businessDate = businessDateFor(location);
+
+        long number = counters.nextNumber(location.getId(), businessDate);
+
+        // ID-ja vjen nga pajisja kur ekziston; përndryshe e gjenerojmë ne.
+        UUID orderId = request.orderId() != null ? request.orderId() : UUID.randomUUID();
+
+        Order order = new Order(orderId, tenant, location.getId(),
+                number, businessDate, userId);
+        order.setTable(request.tableId(), request.guestCount());
+        order.setOrderType(request.orderType());
+        order.setOfflineMetadata(request.clientCreatedAt(), request.deviceId(),
+                request.idempotencyKey());
+
+        buildItems(tenant, tenantId, order, request);
+
+        order.recalculate();
+        return orders.save(order);
+    }
+
+    /**
+     * Një query për produktet, një për modifikuesit — pavarësisht
+     * sa artikuj ka porosia. Pastaj gjithçka llogaritet në memorie.
+     */
+    private void buildItems(Tenant tenant, UUID tenantId, Order order,
+                            CreateOrderRequest request) {
+
+        List<UUID> productIds = request.items().stream()
+                .map(CreateOrderRequest.ItemRequest::productId)
+                .distinct()
+                .toList();
+
+        Map<UUID, Product> productsById = products.findAllById(productIds).stream()
+                .filter(p -> p.getTenant().getId().equals(tenantId))
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+
+        Map<UUID, Modifier> modifiersById = loadModifiers(tenantId, request);
+
+        for (var itemRequest : request.items()) {
+            Product product = productsById.get(itemRequest.productId());
+            if (product == null) {
+                throw new ResourceNotFoundException(
+                        "Produkti nuk u gjet: " + itemRequest.productId());
+            }
+
+            ProductVariant variant = null;
+            if (itemRequest.variantId() != null) {
+                variant = product.getVariants().stream()
+                        .filter(v -> v.getId().equals(itemRequest.variantId()))
+                        .findFirst()
+                        .orElseThrow(() -> new ResourceNotFoundException(
+                                "Varianti nuk u gjet: " + itemRequest.variantId()));
+            }
+
+            OrderItem item = new OrderItem(
+                    tenant, order,
+                    product.getId(),
+                    variant == null ? null : variant.getId(),
+                    product.getName(),                    // SNAPSHOT
+                    variant == null ? null : variant.getName(),
+                    product.priceFor(variant),            // SNAPSHOT
+                    itemRequest.quantity(),
+                    product.getPrepStationId(),
+                    itemRequest.note(),
+                    itemRequest.clientItemKey());
+
+            if (itemRequest.modifierIds() != null) {
+                for (UUID modifierId : itemRequest.modifierIds()) {
+                    Modifier modifier = modifiersById.get(modifierId);
+                    if (modifier == null) {
+                        throw new ResourceNotFoundException(
+                                "Modifikuesi nuk u gjet: " + modifierId);
+                    }
+                    item.addModifier(new OrderItemModifier(
+                            tenant, item, modifier.getId(),
+                            modifier.getName(),           // SNAPSHOT
+                            modifier.getPriceDelta(), 1));
+                }
+            }
+
+            item.recalculate();
+            order.addItem(item);
+        }
+    }
+
+    private Map<UUID, Modifier> loadModifiers(UUID tenantId, CreateOrderRequest request) {
+        Set<UUID> ids = new HashSet<>();
+        for (var item : request.items()) {
+            if (item.modifierIds() != null) {
+                ids.addAll(item.modifierIds());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return modifierGroups.findAllWithModifiers(tenantId).stream()
+                .flatMap(g -> g.getModifiers().stream())
+                .filter(m -> ids.contains(m.getId()))
+                .collect(Collectors.toMap(Modifier::getId, Function.identity(), (a, b) -> a));
+    }
+
+    /**
+     * DËRGIMI NË KUZHINË — çasti ku stoku zbritet.
+     *
+     * Të katërta ndodhin brenda TË NJËJTIT transaksion:
+     *   1. Porosia kalon në status SENT
+     *   2. Stoku zbritet sipas recetave
+     *   3. Kostoja ngrihet te porosia
+     *   4. Eventi shkruhet për KDS-në
+     *
+     * Nëse ndonjëra dështon, të gjitha kthehen mbrapsht. Prandaj
+     * StockService ka Propagation.MANDATORY — e bën të pamundur
+     * zbritjen e stokut jashtë një transaksioni porosie.
+     */
+    @Transactional
+    public Order sendToKitchen(UUID orderId, UUID tenantId, UUID userId) {
+
+        Order order = orders.findByIdWithItems(orderId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Porosia nuk u gjet: " + orderId));
+        loadModifiers(List.of(order));
+
+        if (!order.markSent()) {
+            // Tashmë e dërguar — mos e zbrit stokun dy herë.
+            return order;
+        }
+
+        List<OrderLine> lines = order.getItems().stream()
+                .filter(i -> i.getStatus() != OrderItemStatus.VOID)
+                .map(i -> new OrderLine(
+                        i.getProductId(),
+                        i.getVariantId(),
+                        i.getModifiers().stream()
+                                .map(OrderItemModifier::getModifierId)
+                                .toList(),
+                        i.getQuantity()))
+                .toList();
+
+        var consumption = stock.consumeForOrder(
+                tenantId, order.getLocationId(), order.getId(), userId, lines);
+
+        order.applyCost(consumption.totalCost());
+
+        outbox.save(new OutboxEvent(
+                tenantId, "ORDER", order.getId(), "OrderSent",
+                """
+                {"orderId":"%s","orderNumber":%d,"locationId":"%s","itemCount":%d}
+                """.formatted(order.getId(), order.getOrderNumber(),
+                        order.getLocationId(), lines.size())));
+
+        return orders.save(order);
+    }
+
+    @Transactional
+    public Order cancel(UUID orderId, UUID tenantId, UUID userId, String reason) {
+        Order order = orders.findByIdWithItems(orderId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Porosia nuk u gjet: " + orderId));
+        loadModifiers(List.of(order));
+
+        // Kthe stokun vetëm nëse ishte dërguar — përndryshe s'u zbrit kurrë.
+        if (order.isSent()) {
+            stock.reverseForOrder(tenantId, order.getLocationId(), order.getId(), userId);
+        }
+
+        order.cancel(userId, reason);
+
+        outbox.save(new OutboxEvent(
+                tenantId, "ORDER", order.getId(), "OrderCancelled",
+                """
+                {"orderId":"%s","reason":"%s"}
+                """.formatted(order.getId(), reason == null ? "" : reason)));
+
+        return orders.save(order);
+    }
+
+    @Transactional
+    public Order close(UUID orderId, UUID tenantId) {
+        Order order = orders.findByIdAndTenantId(orderId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Porosia nuk u gjet: " + orderId));
+        order.close();
+        return orders.save(order);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Order> openAt(UUID locationId) {
+        List<Order> found = orders.findOpenAtLocation(locationId);
+        loadModifiers(found);
+        return found;
+    }
+
+    @Transactional(readOnly = true)
+    public Order find(UUID orderId, UUID tenantId) {
+        Order order = orders.findByIdWithItems(orderId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Porosia nuk u gjet: " + orderId));
+        loadModifiers(List.of(order));
+        return order;
+    }
+
+    /**
+     * Mbush modifikuesit me një query të dytë.
+     * Hibernate nuk lejon JOIN FETCH mbi dy koleksione njëherësh —
+     * produkti kartezian do t'i shumëfishonte rreshtat pa kontroll.
+     */
+    private void loadModifiers(List<Order> orderList) {
+        if (orderList.isEmpty()) {
+            return;
+        }
+        orders.fetchModifiers(orderList.stream().map(Order::getId).toList());
+    }
+
+    /**
+     * Dita e punës nuk fillon në mesnatë: porosia e orës 01:30
+     * i takon mbrëmjes së kaluar.
+     */
+    private LocalDate businessDateFor(Location location) {
+        ZoneId zone = ZoneId.of(location.getTimezone());
+        return OffsetDateTime.now()
+                .atZoneSameInstant(zone)
+                .toLocalDateTime()
+                .minusHours(location.getBusinessDayStart().getHour())
+                .minusMinutes(location.getBusinessDayStart().getMinute())
+                .toLocalDate();
+    }
+}
