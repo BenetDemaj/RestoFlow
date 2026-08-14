@@ -75,6 +75,14 @@ public class Order {
     @Column(name = "cost_total", nullable = false, precision = 12, scale = 4)
     private BigDecimal costTotal = BigDecimal.ZERO;
 
+    /**
+     * Sa është arkëtuar deri tani. Kolonë e derivuar, e përditësuar
+     * në të njëjtin transaksion me pagesën — që monitori i sallës të
+     * mos i mbledhë pagesat nga e para për çdo tavolinë.
+     */
+    @Column(name = "paid_total", nullable = false, precision = 12, scale = 2)
+    private BigDecimal paidTotal = BigDecimal.ZERO;
+
     @Column(name = "opened_at", nullable = false)
     private OffsetDateTime openedAt = OffsetDateTime.now();
 
@@ -212,6 +220,35 @@ public class Order {
         return true;
     }
 
+    /**
+     * Regjistron një pagesë.
+     *
+     * Bakshishi mblidhet veçmas: nëse totali është 25 dhe klienti jep
+     * 30 me 5 bakshish, porosia mbulohet me 25 — jo me 30. Përndryshe
+     * një faturë e papaguar plotësisht do të dukej e mbyllur.
+     */
+    public void applyPayment(BigDecimal amount, BigDecimal tip) {
+        this.paidTotal = this.paidTotal.add(amount);
+        if (tip != null) {
+            this.tipTotal = this.tipTotal.add(tip);
+        }
+    }
+
+    public void reversePayment(BigDecimal amount, BigDecimal tip) {
+        this.paidTotal = this.paidTotal.subtract(amount);
+        if (tip != null) {
+            this.tipTotal = this.tipTotal.subtract(tip);
+        }
+    }
+
+    public BigDecimal balanceDue() {
+        return total.subtract(paidTotal);
+    }
+
+    public boolean isFullyPaid() {
+        return paidTotal.compareTo(total) >= 0;
+    }
+
     public void close() {
         this.status = OrderStatus.CLOSED;
         this.closedAt = OffsetDateTime.now();
@@ -241,8 +278,10 @@ public class Order {
     public BigDecimal getSubtotal() { return subtotal; }
     public BigDecimal getDiscountTotal() { return discountTotal; }
     public BigDecimal getTaxTotal() { return taxTotal; }
+    public BigDecimal getTipTotal() { return tipTotal; }
     public BigDecimal getTotal() { return total; }
     public BigDecimal getCostTotal() { return costTotal; }
+    public BigDecimal getPaidTotal() { return paidTotal; }
     public OffsetDateTime getOpenedAt() { return openedAt; }
     public OffsetDateTime getSentAt() { return sentAt; }
     public OffsetDateTime getClosedAt() { return closedAt; }
