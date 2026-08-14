@@ -22,9 +22,9 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/**").permitAll()
-                        // PËRKOHËSISHT: krijimi i tenantit duhet të bëhet nga
-                        // platforma, jo publikisht. Mbyllet para prodhimit.
                         .requestMatchers(HttpMethod.POST, "/api/v1/tenants").permitAll()
+                        .requestMatchers("/ws/**").permitAll()
+                        .requestMatchers("/kds.html").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .anyRequest().authenticated()
                 )

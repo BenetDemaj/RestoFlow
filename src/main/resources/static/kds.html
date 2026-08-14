@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="sq">
+<head>
+    <meta charset="utf-8">
+    <title>Pulse KDS</title>
+    <style>
+        body { font: 16px system-ui; background: #16181c; color: #eee; padding: 20px; }
+        #status { color: #888; margin-bottom: 16px; }
+        .ticket { background: #22252b; border: 1px solid #333; border-radius: 8px;
+            padding: 12px 16px; margin-bottom: 12px; max-width: 400px; }
+        .num { font-size: 20px; font-weight: 600; }
+        .item { padding: 6px 0; border-top: 1px solid #333; }
+        .mod { color: #d9a441; font-size: 14px; }
+        .note { color: #999; font-size: 14px; font-style: italic; }
+    </style>
+</head>
+<body>
+
+<div id="status">Duke u lidhur…</div>
+<div id="board"></div>
+
+<script>
+    const LOCATION_ID = '019feba4-a6fb-7090-b0ed-90f408602ef1';
+
+    const status = document.getElementById('status');
+    const board = document.getElementById('board');
+
+    const ws = new WebSocket('ws://localhost:8080/ws');
+
+    ws.onopen = () => {
+        ws.send('CONNECT\naccept-version:1.2\nhost:localhost\n\n\0');
+        setTimeout(() => {
+            ws.send('SUBSCRIBE\nid:sub-0\ndestination:/topic/kitchen/' + LOCATION_ID + '\n\n\0');
+            status.textContent = 'Lidhur — duke pritur porosi…';
+        }, 300);
+    };
+
+    ws.onmessage = e => {
+        // Korniza STOMP: koka, rresht bosh, pastaj trupi JSON.
+        const body = e.data.substring(e.data.indexOf('\n\n') + 2).replace(/\0/g, '');
+        if (!body.trim().startsWith('{')) return;
+
+        const { type, payload } = JSON.parse(body);
+        if (type !== 'TICKET_NEW' && type !== 'TICKET_UPDATED') return;
+
+        const items = payload.items.map(i => `
+    <div class="item">
+      ${Number(i.quantity)}× ${i.productName}
+      ${i.variantName ? ' · ' + i.variantName : ''}
+      ${i.modifiers.length ? `<div class="mod">+ ${i.modifiers.join(', ')}</div>` : ''}
+      ${i.note ? `<div class="note">${i.note}</div>` : ''}
+    </div>`).join('');
+
+        const div = document.createElement('div');
+        div.className = 'ticket';
+        div.innerHTML = `<div class="num">#${payload.orderNumber}</div>${items}`;
+        board.prepend(div);
+    };
+
+    ws.onclose = () => status.textContent = 'Lidhja u mbyll';
+</script>
+</body>
+</html>

@@ -58,4 +58,18 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     List<Order> findByLocationIdAndBusinessDateOrderByOrderNumber(
             UUID locationId, LocalDate businessDate);
+
+    /**
+     * Porositë që janë në kuzhinë tani. Indeksi ix_orders_open e mbulon.
+     */
+    @Query("""
+           select distinct o from Order o
+           left join fetch o.items
+           where o.locationId = :locationId
+             and o.status in (com.pulse.orders.domain.OrderStatus.SENT,
+                              com.pulse.orders.domain.OrderStatus.PREPARING,
+                              com.pulse.orders.domain.OrderStatus.READY)
+           order by o.sentAt
+           """)
+    List<Order> findSentAtLocation(@Param("locationId") UUID locationId);
 }
