@@ -6,6 +6,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UuidGenerator;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,8 +46,21 @@ public class OrderItem {
     @Column(name = "unit_price", nullable = false, precision = 12, scale = 2)
     private BigDecimal unitPrice;
 
+    /**
+     * Kostoja për njësi — VETËM INFORMATIVE.
+     * Vlera autoritative është lineCost; kjo del nga pjesëtimi i saj
+     * dhe s'duhet përdorur kurrë për mbledhje totalesh.
+     */
     @Column(name = "unit_cost", nullable = false, precision = 12, scale = 4)
     private BigDecimal unitCost = BigDecimal.ZERO;
+
+    /** Kostoja e gjithë rreshtit — vlera që hyn në totalet. */
+    @Column(name = "line_cost", nullable = false, precision = 14, scale = 4)
+    private BigDecimal lineCost = BigDecimal.ZERO;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_status", nullable = false, length = 20)
+    private CostStatus costStatus = CostStatus.PENDING;
 
     @Column(nullable = false, precision = 10, scale = 3)
     private BigDecimal quantity = BigDecimal.ONE;
@@ -125,9 +139,18 @@ public class OrderItem {
         modifiers.add(modifier);
     }
 
-    /** Kostoja e recetës, e ngrirë në çastin e shitjes. */
-    public void setUnitCost(BigDecimal unitCost) {
-        this.unitCost = unitCost == null ? BigDecimal.ZERO : unitCost;
+    /**
+     * Ngrin koston e rreshtit në çastin e dërgimit në kuzhinë.
+     *
+     * lineCost ruhet ashtu siç vjen — pa asnjë veprim që humbet
+     * qindarka. unitCost llogaritet prej saj vetëm për shfaqje.
+     */
+    public void applyCost(LineCost cost) {
+        this.lineCost = cost.amount();
+        this.costStatus = cost.status();
+        this.unitCost = quantity.signum() == 0
+                ? BigDecimal.ZERO
+                : cost.amount().divide(quantity, 4, RoundingMode.HALF_UP);
     }
 
     /** Çmimi i njësisë plus modifikuesit, shumëzuar me sasinë. */
@@ -169,6 +192,8 @@ public class OrderItem {
     public String getVariantName() { return variantName; }
     public BigDecimal getUnitPrice() { return unitPrice; }
     public BigDecimal getUnitCost() { return unitCost; }
+    public BigDecimal getLineCost() { return lineCost; }
+    public CostStatus getCostStatus() { return costStatus; }
     public BigDecimal getQuantity() { return quantity; }
     public BigDecimal getLineTotal() { return lineTotal; }
     public OrderItemStatus getStatus() { return status; }

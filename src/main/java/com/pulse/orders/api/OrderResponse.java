@@ -2,9 +2,9 @@ package com.pulse.orders.api;
 
 import com.pulse.orders.domain.Order;
 import com.pulse.orders.domain.OrderItem;
-import com.pulse.orders.domain.OrderItemModifier;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -26,6 +26,8 @@ public record OrderResponse(
         BigDecimal total,
         BigDecimal costTotal,
         BigDecimal margin,
+        /** FALSE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
+        boolean costComplete,
         OffsetDateTime openedAt,
         OffsetDateTime sentAt,
         OffsetDateTime closedAt,
@@ -39,6 +41,8 @@ public record OrderResponse(
             String variantName,
             BigDecimal unitPrice,
             BigDecimal unitCost,
+            BigDecimal lineCost,
+            String costStatus,
             BigDecimal quantity,
             BigDecimal lineTotal,
             String status,
@@ -55,7 +59,7 @@ public record OrderResponse(
         BigDecimal margin = BigDecimal.ZERO;
         if (o.getSubtotal().signum() > 0) {
             margin = o.getSubtotal().subtract(o.getCostTotal())
-                    .divide(o.getSubtotal(), 4, java.math.RoundingMode.HALF_UP)
+                    .divide(o.getSubtotal(), 4, RoundingMode.HALF_UP)
                     .multiply(BigDecimal.valueOf(100));
         }
 
@@ -65,6 +69,7 @@ public record OrderResponse(
                 o.getStatus().name(), o.getWaiterId(), o.getGuestCount(),
                 o.getSubtotal(), o.getDiscountTotal(), o.getTaxTotal(),
                 o.getTotal(), o.getCostTotal(), margin,
+                !o.hasUnknownCost(),
                 o.getOpenedAt(), o.getSentAt(), o.getClosedAt(),
                 o.getItems().stream().map(OrderResponse::itemOf).toList()
         );
@@ -74,9 +79,10 @@ public record OrderResponse(
         return new ItemResponse(
                 i.getId(), i.getProductId(), i.getVariantId(),
                 i.getProductName(), i.getVariantName(),
-                i.getUnitPrice(), i.getUnitCost(), i.getQuantity(),
-                i.getLineTotal(), i.getStatus().name(), i.getNote(),
-                i.getPrepStationId(), i.getSentAt(),
+                i.getUnitPrice(), i.getUnitCost(), i.getLineCost(),
+                i.getCostStatus().name(),
+                i.getQuantity(), i.getLineTotal(), i.getStatus().name(),
+                i.getNote(), i.getPrepStationId(), i.getSentAt(),
                 i.getModifiers().stream()
                         .map(m -> new ModifierResponse(
                                 m.getModifierId(), m.getModifierName(), m.getPriceDelta()))

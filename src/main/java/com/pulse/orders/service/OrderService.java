@@ -1,12 +1,14 @@
 package com.pulse.orders.service;
 
 import com.pulse.inventory.service.RecipeResolver.OrderLine;
+import com.pulse.inventory.service.StockService;
 import com.pulse.menu.domain.Modifier;
 import com.pulse.menu.domain.Product;
 import com.pulse.menu.domain.ProductVariant;
 import com.pulse.menu.repository.ModifierGroupRepository;
 import com.pulse.menu.repository.ProductRepository;
 import com.pulse.orders.api.CreateOrderRequest;
+import com.pulse.orders.domain.LineCost;
 import com.pulse.orders.domain.Order;
 import com.pulse.orders.domain.OrderItem;
 import com.pulse.orders.domain.OrderItemModifier;
@@ -22,11 +24,11 @@ import com.pulse.tenants.repository.LocationRepository;
 import com.pulse.tenants.repository.TenantRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import com.pulse.inventory.service.StockService;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -77,7 +79,9 @@ public class OrderService {
             Optional<Order> existing = orders.findByTenantIdAndIdempotencyKey(
                     tenantId, request.idempotencyKey());
             if (existing.isPresent()) {
-                return existing.get();
+                Order found = existing.get();
+                initialize(found);
+                return found;
             }
         }
 
@@ -105,7 +109,21 @@ public class OrderService {
         buildItems(tenant, tenantId, order, request);
 
         order.recalculate();
-        return orders.save(order);
+        Order saved = orders.save(order);
+        initialize(saved);
+        return saved;
+    }
+
+    /**
+     * Ngarkon artikujt dhe modifikuesit BRENDA transaksionit.
+     *
+     * Pa këtë, serializimi te controller-i dështon me
+     * LazyInitializationException: sesioni është mbyllur atje, dhe
+     * open-in-view=false e ndalon rihapjen — me qëllim, që query-t
+     * e fshehta të mos ndodhin gjatë shkrimit të përgjigjes.
+     */
+    private void initialize(Order order) {
+        order.getItems().forEach(item -> item.getModifiers().size());
     }
 
     /**
@@ -124,7 +142,7 @@ public class OrderService {
                 .filter(p -> p.getTenant().getId().equals(tenantId))
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
 
-        Map<UUID, Modifier> modifiersById = loadModifiers(tenantId, request);
+        Map<UUID, Modifier> modifiersById = loadMenuModifiers(tenantId, request);
 
         for (var itemRequest : request.items()) {
             Product product = productsById.get(itemRequest.productId());
@@ -173,7 +191,7 @@ public class OrderService {
         }
     }
 
-    private Map<UUID, Modifier> loadModifiers(UUID tenantId, CreateOrderRequest request) {
+    private Map<UUID, Modifier> loadMenuModifiers(UUID tenantId, CreateOrderRequest request) {
         Set<UUID> ids = new HashSet<>();
         for (var item : request.items()) {
             if (item.modifierIds() != null) {
@@ -194,8 +212,8 @@ public class OrderService {
      *
      * Të katërta ndodhin brenda TË NJËJTIT transaksion:
      *   1. Porosia kalon në status SENT
-     *   2. Stoku zbritet sipas recetave
-     *   3. Kostoja ngrihet te porosia
+     *   2. Stoku zbritet sipas recetave ose lidhjes direkte
+     *   3. Kostoja ngrihet për çdo rresht
      *   4. Eventi shkruhet për KDS-në
      *
      * Nëse ndonjëra dështon, të gjitha kthehen mbrapsht. Prandaj
@@ -208,18 +226,28 @@ public class OrderService {
         Order order = orders.findByIdWithItems(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Porosia nuk u gjet: " + orderId));
-        loadModifiers(List.of(order));
+        fetchOrderModifiers(List.of(order));
 
         if (!order.markSent()) {
             // Tashmë e dërguar — mos e zbrit stokun dy herë.
             return order;
         }
 
-        List<OrderLine> lines = order.getItems().stream()
+        List<OrderItem> active = order.getItems().stream()
                 .filter(i -> i.getStatus() != OrderItemStatus.VOID)
+                .toList();
+
+        // Produktet që janë vetë artikull stoku (kola në shishe) nuk kanë
+        // recetë — lidhen direkt me përbërësin. Pa këtë lidhje, pijet do
+        // të dilnin nga depoja pa u regjistruar askund.
+        Map<UUID, UUID> stockLinkByProduct = stockLinks(tenantId, active);
+
+        List<OrderLine> lines = active.stream()
                 .map(i -> new OrderLine(
+                        i.getId(),
                         i.getProductId(),
                         i.getVariantId(),
+                        stockLinkByProduct.get(i.getProductId()),
                         i.getModifiers().stream()
                                 .map(OrderItemModifier::getModifierId)
                                 .toList(),
@@ -229,7 +257,13 @@ public class OrderService {
         var consumption = stock.consumeForOrder(
                 tenantId, order.getLocationId(), order.getId(), userId, lines);
 
-        order.applyCost(consumption.totalCost());
+        Map<UUID, LineCost> costByLine = new HashMap<>();
+        for (var line : consumption.lines()) {
+            costByLine.put(line.lineId(), line.resolved()
+                    ? LineCost.costed(line.cost())
+                    : LineCost.noRecipe());
+        }
+        order.applyCosts(costByLine);
 
         outbox.save(new OutboxEvent(
                 tenantId, "ORDER", order.getId(), "OrderSent",
@@ -241,12 +275,29 @@ public class OrderService {
         return orders.save(order);
     }
 
+    /** Një query: cilat produkte të kësaj porosie lidhen direkt me stok. */
+    private Map<UUID, UUID> stockLinks(UUID tenantId, List<OrderItem> items) {
+        List<UUID> productIds = items.stream()
+                .map(OrderItem::getProductId)
+                .distinct()
+                .toList();
+
+        if (productIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return products.findAllById(productIds).stream()
+                .filter(p -> p.getTenant().getId().equals(tenantId))
+                .filter(p -> p.isStockItem() && p.getStockIngredientId() != null)
+                .collect(Collectors.toMap(Product::getId, Product::getStockIngredientId));
+    }
+
     @Transactional
     public Order cancel(UUID orderId, UUID tenantId, UUID userId, String reason) {
         Order order = orders.findByIdWithItems(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Porosia nuk u gjet: " + orderId));
-        loadModifiers(List.of(order));
+        fetchOrderModifiers(List.of(order));
 
         // Kthe stokun vetëm nëse ishte dërguar — përndryshe s'u zbrit kurrë.
         if (order.isSent()) {
@@ -266,9 +317,10 @@ public class OrderService {
 
     @Transactional
     public Order close(UUID orderId, UUID tenantId) {
-        Order order = orders.findByIdAndTenantId(orderId, tenantId)
+        Order order = orders.findByIdWithItems(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Porosia nuk u gjet: " + orderId));
+        fetchOrderModifiers(List.of(order));
         order.close();
         return orders.save(order);
     }
@@ -276,7 +328,7 @@ public class OrderService {
     @Transactional(readOnly = true)
     public List<Order> openAt(UUID locationId) {
         List<Order> found = orders.findOpenAtLocation(locationId);
-        loadModifiers(found);
+        fetchOrderModifiers(found);
         return found;
     }
 
@@ -285,7 +337,7 @@ public class OrderService {
         Order order = orders.findByIdWithItems(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Porosia nuk u gjet: " + orderId));
-        loadModifiers(List.of(order));
+        fetchOrderModifiers(List.of(order));
         return order;
     }
 
@@ -294,7 +346,7 @@ public class OrderService {
      * Hibernate nuk lejon JOIN FETCH mbi dy koleksione njëherësh —
      * produkti kartezian do t'i shumëfishonte rreshtat pa kontroll.
      */
-    private void loadModifiers(List<Order> orderList) {
+    private void fetchOrderModifiers(List<Order> orderList) {
         if (orderList.isEmpty()) {
             return;
         }

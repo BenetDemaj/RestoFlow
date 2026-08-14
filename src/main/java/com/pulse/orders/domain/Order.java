@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Entity
@@ -154,34 +155,50 @@ public class Order {
     /** Rillogarit totalet nga rreshtat aktivë. Taksat vijnë më vonë. */
     public void recalculate() {
         BigDecimal newSubtotal = BigDecimal.ZERO;
-        BigDecimal newCost = BigDecimal.ZERO;
-
         for (OrderItem item : items) {
             if (item.getStatus() == OrderItemStatus.VOID) {
                 continue;
             }
             newSubtotal = newSubtotal.add(item.getLineTotal());
-            newCost = newCost.add(item.getUnitCost().multiply(item.getQuantity()));
         }
-
         this.subtotal = newSubtotal;
-        this.costTotal = newCost;
         this.total = newSubtotal.subtract(discountTotal).add(taxTotal);
     }
 
     /**
-     * Kostoja reale e përbërësve, e ngrirë në çastin e dërgimit.
-     * Nuk rillogaritet kurrë më vonë — prandaj raporti i marzhit
-     * mbetet i saktë edhe pasi çmimet e furnitorëve ndryshojnë.
+     * Ngrin koston për çdo rresht dhe mbledh totalin prej tyre.
+     *
+     * Totali del nga mbledhja e lineCost, jo nga një llogaritje e
+     * veçantë — kështu shuma e rreshtave përputhet gjithmonë me
+     * totalin, pa asnjë qindarkë të humbur nga rrumbullakimi.
      */
-    public void applyCost(BigDecimal cost) {
-        this.costTotal = cost == null ? BigDecimal.ZERO : cost;
+    public void applyCosts(Map<UUID, LineCost> costByLine) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (OrderItem item : items) {
+            LineCost cost = costByLine.get(item.getId());
+            if (cost == null) {
+                continue;   // artikull i anuluar — nuk u konsumua
+            }
+            item.applyCost(cost);
+            sum = sum.add(cost.amount());
+        }
+        this.costTotal = sum;
+    }
+
+    /** TRUE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
+    public boolean hasUnknownCost() {
+        for (OrderItem item : items) {
+            if (item.getStatus() != OrderItemStatus.VOID
+                    && item.getCostStatus() == CostStatus.NO_RECIPE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
-     * Dërgimi në kuzhinë — çasti kur stoku zbritet.
-     * Kthen false nëse porosia ishte tashmë e dërguar, që thirrja
-     * e dyfishtë të mos zbresë stokun dy herë.
+     * Dërgimi në kuzhinë. Kthen false nëse porosia ishte tashmë e
+     * dërguar, që thirrja e dyfishtë të mos zbresë stokun dy herë.
      */
     public boolean markSent() {
         if (status != OrderStatus.OPEN) {

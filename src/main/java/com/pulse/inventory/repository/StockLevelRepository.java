@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,13 +23,13 @@ public interface StockLevelRepository extends JpaRepository<StockLevel, StockLev
      * Pse jo load-modify-save me JPA:
      *   1. Do të kërkonte SELECT + UPDATE = dy round-trip
      *   2. Do të kërkonte bllokim optimist, që gjatë pikut do të
-     *      dështonte vazhdimisht kur pesë porosi prekin të njëjtin djathë
+     *      dështonte kur pesë porosi prekin të njëjtin djathë
      *   3. Postgres e garanton vetë atomicitetin e "quantity - X"
      *
-     * ON CONFLICT: nëse rreshti s'ekziston (përbërës i ri, lokacion i ri),
-     * krijohet me sasi negative. Kjo është e qëllimshme — stoku negativ
-     * lejohet dhe sinjalizohet, sepse bllokimi i porosisë do të thoshte
-     * humbje të drejtpërdrejtë parash për restorantin.
+     * ON CONFLICT: nëse rreshti s'ekziston, krijohet me sasi negative.
+     * Kjo është e qëllimshme — stoku negativ lejohet dhe sinjalizohet,
+     * sepse bllokimi i porosisë do të thoshte humbje të drejtpërdrejtë
+     * parash për restorantin.
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """
@@ -66,6 +67,21 @@ public interface StockLevelRepository extends JpaRepository<StockLevel, StockLev
                        @Param("ingredientId") UUID ingredientId,
                        @Param("qty") BigDecimal qty,
                        @Param("unitCost") BigDecimal unitCost);
+
+    /**
+     * Vetëm përbërësit që na duhen për këtë porosi.
+     *
+     * findByLocationId do të sillte të gjithë — për një restorant me
+     * 300 përbërës kjo do të thoshte 300 rreshta të lexuar për çdo
+     * porosi, ndërsa na duhen 8-12.
+     */
+    @Query("""
+           select sl from StockLevel sl
+           where sl.locationId = :locationId and sl.ingredientId in :ingredientIds
+           """)
+    List<StockLevel> findByLocationAndIngredients(
+            @Param("locationId") UUID locationId,
+            @Param("ingredientIds") Collection<UUID> ingredientIds);
 
     List<StockLevel> findByLocationId(UUID locationId);
 
