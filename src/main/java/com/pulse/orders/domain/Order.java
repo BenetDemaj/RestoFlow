@@ -6,6 +6,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -160,17 +161,29 @@ public class Order {
         items.add(item);
     }
 
-    /** Rillogarit totalet nga rreshtat aktivë. Taksat vijnë më vonë. */
+    /**
+     * Rillogarit totalet nga rreshtat aktivë.
+     *
+     * Taksa MBLIDHET nga rreshtat, jo llogaritet mbi nëntotalin —
+     * sepse produkte të ndryshme kanë norma të ndryshme. Një llogaritje
+     * e vetme mbi totalin do të ishte e pasaktë sapo porosia të përmbajë
+     * edhe ushqim edhe alkool.
+     */
     public void recalculate() {
         BigDecimal newSubtotal = BigDecimal.ZERO;
+        BigDecimal newTax = BigDecimal.ZERO;
+
         for (OrderItem item : items) {
             if (item.getStatus() == OrderItemStatus.VOID) {
                 continue;
             }
             newSubtotal = newSubtotal.add(item.getLineTotal());
+            newTax = newTax.add(item.getTaxAmount());
         }
+
         this.subtotal = newSubtotal;
-        this.total = newSubtotal.subtract(discountTotal).add(taxTotal);
+        this.taxTotal = newTax.setScale(2, RoundingMode.HALF_UP);
+        this.total = newSubtotal.subtract(discountTotal).add(this.taxTotal);
     }
 
     /**

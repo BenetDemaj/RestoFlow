@@ -13,11 +13,17 @@ import com.pulse.orders.domain.Order;
 import com.pulse.orders.domain.OrderItem;
 import com.pulse.orders.domain.OrderItemModifier;
 import com.pulse.orders.domain.OrderItemStatus;
+import com.pulse.orders.domain.OrderItemTax;
 import com.pulse.orders.domain.OutboxEvent;
 import com.pulse.orders.repository.OrderCounterRepository;
 import com.pulse.orders.repository.OrderRepository;
 import com.pulse.orders.repository.OutboxRepository;
 import com.pulse.shared.api.ResourceNotFoundException;
+import com.pulse.tax.domain.TaxGroup;
+import com.pulse.tax.domain.TaxRate;
+import com.pulse.tax.repository.TaxGroupRepository;
+import com.pulse.tax.repository.TaxRateRepository;
+import com.pulse.tax.service.TaxCalculator;
 import com.pulse.tenants.domain.Location;
 import com.pulse.tenants.domain.Tenant;
 import com.pulse.tenants.repository.LocationRepository;
@@ -49,12 +55,16 @@ public class OrderService {
     private final LocationRepository locations;
     private final TenantRepository tenants;
     private final StockService stock;
+    private final TaxCalculator taxCalculator;
+    private final TaxRateRepository taxRates;
+    private final TaxGroupRepository taxGroups;
 
     public OrderService(OrderRepository orders, OrderCounterRepository counters,
                         OutboxRepository outbox, ProductRepository products,
                         ModifierGroupRepository modifierGroups,
                         LocationRepository locations, TenantRepository tenants,
-                        StockService stock) {
+                        StockService stock, TaxCalculator taxCalculator,
+                        TaxRateRepository taxRates, TaxGroupRepository taxGroups) {
         this.orders = orders;
         this.counters = counters;
         this.outbox = outbox;
@@ -63,6 +73,9 @@ public class OrderService {
         this.locations = locations;
         this.tenants = tenants;
         this.stock = stock;
+        this.taxCalculator = taxCalculator;
+        this.taxRates = taxRates;
+        this.taxGroups = taxGroups;
     }
 
     /**
@@ -70,7 +83,6 @@ public class OrderService {
      *
      * Idempotenca: nëse handheld-i e ritenton pas një ndërprerjeje,
      * kthejmë porosinë ekzistuese në vend që të krijojmë dublikatë.
-     * Kjo është mbrojtja që e bën offline-in të sigurt.
      */
     @Transactional
     public Order create(UUID tenantId, UUID userId, CreateOrderRequest request) {
@@ -96,7 +108,6 @@ public class OrderService {
 
         long number = counters.nextNumber(location.getId(), businessDate);
 
-        // ID-ja vjen nga pajisja kur ekziston; përndryshe e gjenerojmë ne.
         UUID orderId = request.orderId() != null ? request.orderId() : UUID.randomUUID();
 
         Order order = new Order(orderId, tenant, location.getId(),
@@ -116,19 +127,16 @@ public class OrderService {
 
     /**
      * Ngarkon artikujt dhe modifikuesit BRENDA transaksionit.
-     *
      * Pa këtë, serializimi te controller-i dështon me
-     * LazyInitializationException: sesioni është mbyllur atje, dhe
-     * open-in-view=false e ndalon rihapjen — me qëllim, që query-t
-     * e fshehta të mos ndodhin gjatë shkrimit të përgjigjes.
+     * LazyInitializationException — open-in-view është i çaktivizuar.
      */
     private void initialize(Order order) {
         order.getItems().forEach(item -> item.getModifiers().size());
     }
 
     /**
-     * Një query për produktet, një për modifikuesit — pavarësisht
-     * sa artikuj ka porosia. Pastaj gjithçka llogaritet në memorie.
+     * Një query për produktet, një për modifikuesit, një për normat e
+     * taksave — pavarësisht sa artikuj ka porosia.
      */
     private void buildItems(Tenant tenant, UUID tenantId, Order order,
                             CreateOrderRequest request) {
@@ -143,6 +151,13 @@ public class OrderService {
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
 
         Map<UUID, Modifier> modifiersById = loadMenuModifiers(tenantId, request);
+
+        // Normat ngarkohen NJË herë për të gjithë porosinë, jo për rresht.
+        List<TaxRate> rates = taxRates.findActiveForTenant(tenantId);
+        UUID defaultGroupId = taxGroups.findByTenantIdAndDefaultGroupTrue(tenantId)
+                .map(TaxGroup::getId)
+                .orElse(null);
+        LocalDate businessDate = order.getBusinessDate();
 
         for (var itemRequest : request.items()) {
             Product product = productsById.get(itemRequest.productId());
@@ -187,6 +202,22 @@ public class OrderService {
             }
 
             item.recalculate();
+
+            // Taksa llogaritet mbi bazën pas modifikuesve dhe zbritjes.
+            UUID groupId = product.getTaxGroupId() != null
+                    ? product.getTaxGroupId() : defaultGroupId;
+
+            var tax = taxCalculator.calculate(
+                    item.getLineTotal(), rates, groupId,
+                    order.getLocationId(), order.getOrderType(), businessDate);
+
+            item.applyTax(tax.totalRate(), tax.totalAmount(),
+                    tax.lines().stream()
+                            .map(l -> new OrderItemTax(
+                                    tenant, item, l.rateId(), l.level(),
+                                    l.name(), l.rate(), l.amount()))
+                            .toList());
+
             order.addItem(item);
         }
     }
@@ -215,10 +246,6 @@ public class OrderService {
      *   2. Stoku zbritet sipas recetave ose lidhjes direkte
      *   3. Kostoja ngrihet për çdo rresht
      *   4. Eventi shkruhet për KDS-në
-     *
-     * Nëse ndonjëra dështon, të gjitha kthehen mbrapsht. Prandaj
-     * StockService ka Propagation.MANDATORY — e bën të pamundur
-     * zbritjen e stokut jashtë një transaksioni porosie.
      */
     @Transactional
     public Order sendToKitchen(UUID orderId, UUID tenantId, UUID userId) {
@@ -229,17 +256,13 @@ public class OrderService {
         fetchOrderModifiers(List.of(order));
 
         if (!order.markSent()) {
-            // Tashmë e dërguar — mos e zbrit stokun dy herë.
-            return order;
+            return order;   // tashmë e dërguar — mos e zbrit stokun dy herë
         }
 
         List<OrderItem> active = order.getItems().stream()
                 .filter(i -> i.getStatus() != OrderItemStatus.VOID)
                 .toList();
 
-        // Produktet që janë vetë artikull stoku (kola në shishe) nuk kanë
-        // recetë — lidhen direkt me përbërësin. Pa këtë lidhje, pijet do
-        // të dilnin nga depoja pa u regjistruar askund.
         Map<UUID, UUID> stockLinkByProduct = stockLinks(tenantId, active);
 
         List<OrderLine> lines = active.stream()
@@ -299,7 +322,6 @@ public class OrderService {
                         "Porosia nuk u gjet: " + orderId));
         fetchOrderModifiers(List.of(order));
 
-        // Kthe stokun vetëm nëse ishte dërguar — përndryshe s'u zbrit kurrë.
         if (order.isSent()) {
             stock.reverseForOrder(tenantId, order.getLocationId(), order.getId(), userId);
         }
@@ -343,8 +365,7 @@ public class OrderService {
 
     /**
      * Mbush modifikuesit me një query të dytë.
-     * Hibernate nuk lejon JOIN FETCH mbi dy koleksione njëherësh —
-     * produkti kartezian do t'i shumëfishonte rreshtat pa kontroll.
+     * Hibernate nuk lejon JOIN FETCH mbi dy koleksione njëherësh.
      */
     private void fetchOrderModifiers(List<Order> orderList) {
         if (orderList.isEmpty()) {

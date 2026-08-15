@@ -29,6 +29,16 @@ public class Product {
     @JoinColumn(name = "category_id")
     private Category category;
 
+    /**
+     * Klasifikimi tatimor. NULL = merret grupi i parazgjedhur i tenantit.
+     *
+     * Grupi, jo norma: pica e nxehtë dhe qesja e miellit shiten nga i
+     * njëjti lokal por taksohen krejt ndryshe, dhe normat ndryshojnë
+     * sipas juridiksionit — prandaj produkti mban vetëm klasifikimin.
+     */
+    @Column(name = "tax_group_id")
+    private UUID taxGroupId;
+
     @Column(name = "prep_station_id")
     private UUID prepStationId;
 
@@ -93,6 +103,7 @@ public class Product {
 
     public void assignCategory(Category category) { this.category = category; }
     public void assignPrepStation(UUID prepStationId) { this.prepStationId = prepStationId; }
+    public void assignTaxGroup(UUID taxGroupId) { this.taxGroupId = taxGroupId; }
     public void changePrice(BigDecimal basePrice) { this.basePrice = basePrice; }
     public void deactivate() { this.active = false; }
 
@@ -121,6 +132,7 @@ public class Product {
     public UUID getId() { return id; }
     public Tenant getTenant() { return tenant; }
     public Category getCategory() { return category; }
+    public UUID getTaxGroupId() { return taxGroupId; }
     public UUID getPrepStationId() { return prepStationId; }
     public String getSku() { return sku; }
     public String getName() { return name; }

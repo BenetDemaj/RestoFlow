@@ -62,6 +62,13 @@ public class OrderItem {
     @Column(name = "cost_status", nullable = false, length = 20)
     private CostStatus costStatus = CostStatus.PENDING;
 
+    /** Norma e kombinuar e të gjitha juridiksioneve — snapshot. */
+    @Column(name = "tax_rate_total", nullable = false, precision = 9, scale = 6)
+    private BigDecimal taxRateTotal = BigDecimal.ZERO;
+
+    @Column(name = "tax_amount", nullable = false, precision = 12, scale = 4)
+    private BigDecimal taxAmount = BigDecimal.ZERO;
+
     @Column(nullable = false, precision = 10, scale = 3)
     private BigDecimal quantity = BigDecimal.ONE;
 
@@ -105,6 +112,11 @@ public class OrderItem {
     @OneToMany(mappedBy = "orderItem", cascade = CascadeType.ALL,
             orphanRemoval = true, fetch = FetchType.LAZY)
     private List<OrderItemModifier> modifiers = new ArrayList<>();
+
+    /** Zbërthimi i taksës sipas juridiksionit — për deklaratën mujore. */
+    @OneToMany(mappedBy = "orderItem", cascade = CascadeType.ALL,
+            orphanRemoval = true, fetch = FetchType.LAZY)
+    private List<OrderItemTax> taxes = new ArrayList<>();
 
     @Version
     @Column(nullable = false)
@@ -153,6 +165,22 @@ public class OrderItem {
                 : cost.amount().divide(quantity, 4, RoundingMode.HALF_UP);
     }
 
+    /**
+     * Ngrin taksën bashkë me zbërthimin sipas juridiksionit.
+     *
+     * Zbërthimi ruhet sepse deklarata mujore kërkon shuma të ndara
+     * për shtetin, qarkun dhe qytetin — jo totalin e mbledhur.
+     */
+    public void applyTax(BigDecimal rateTotal, BigDecimal amount,
+                         List<OrderItemTax> breakdown) {
+        this.taxRateTotal = rateTotal == null ? BigDecimal.ZERO : rateTotal;
+        this.taxAmount = amount == null ? BigDecimal.ZERO : amount;
+        this.taxes.clear();
+        if (breakdown != null) {
+            this.taxes.addAll(breakdown);
+        }
+    }
+
     /** Çmimi i njësisë plus modifikuesit, shumëzuar me sasinë. */
     public void recalculate() {
         BigDecimal modifierTotal = BigDecimal.ZERO;
@@ -194,6 +222,8 @@ public class OrderItem {
     public BigDecimal getUnitCost() { return unitCost; }
     public BigDecimal getLineCost() { return lineCost; }
     public CostStatus getCostStatus() { return costStatus; }
+    public BigDecimal getTaxRateTotal() { return taxRateTotal; }
+    public BigDecimal getTaxAmount() { return taxAmount; }
     public BigDecimal getQuantity() { return quantity; }
     public BigDecimal getLineTotal() { return lineTotal; }
     public OrderItemStatus getStatus() { return status; }
@@ -201,4 +231,5 @@ public class OrderItem {
     public UUID getPrepStationId() { return prepStationId; }
     public OffsetDateTime getSentAt() { return sentAt; }
     public List<OrderItemModifier> getModifiers() { return List.copyOf(modifiers); }
+    public List<OrderItemTax> getTaxes() { return List.copyOf(taxes); }
 }

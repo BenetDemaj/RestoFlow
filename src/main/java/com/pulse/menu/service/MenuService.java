@@ -1,8 +1,12 @@
 package com.pulse.menu.service;
 
 import com.pulse.menu.api.CreateProductRequest;
-import com.pulse.menu.domain.*;
-import com.pulse.menu.repository.*;
+import com.pulse.menu.domain.Category;
+import com.pulse.menu.domain.Product;
+import com.pulse.menu.domain.ProductVariant;
+import com.pulse.menu.repository.CategoryRepository;
+import com.pulse.menu.repository.ProductModifierGroupRepository;
+import com.pulse.menu.repository.ProductRepository;
 import com.pulse.shared.api.DuplicateResourceException;
 import com.pulse.shared.api.ResourceNotFoundException;
 import com.pulse.tenants.domain.Tenant;
@@ -71,7 +75,7 @@ public class MenuService {
 
         Product product = new Product(tenant, request.name(), request.basePrice());
         product.describe(request.description(), request.sku(),
-                request.imageUrl(), request.sortOrder());
+                request.imageUrl(), request.order());
 
         if (request.categoryId() != null) {
             Category category = categories
@@ -85,19 +89,26 @@ public class MenuService {
             product.assignPrepStation(request.prepStationId());
         }
 
+        // NULL këtu do të thotë "përdor grupin e parazgjedhur të tenantit",
+        // që zgjidhet gjatë krijimit të porosisë — jo "pa taksë".
+        if (request.taxGroupId() != null) {
+            product.assignTaxGroup(request.taxGroupId());
+        }
+
         if (request.variants() != null) {
             boolean anyDefault = request.variants().stream()
-                    .anyMatch(CreateProductRequest.VariantRequest::isDefault);
+                    .anyMatch(CreateProductRequest.VariantRequest::asDefault);
 
             for (int i = 0; i < request.variants().size(); i++) {
                 var v = request.variants().get(i);
-                // Nëse asnjëri s'është shënuar si parazgjedhje, i pari bëhet.
-                boolean isDefault = v.isDefault() || (!anyDefault && i == 0);
+                // Nëse asnjëri s'është shënuar si parazgjedhje, i pari bëhet —
+                // përndryshe terminali s'do të dinte cilin çmim të shfaqë.
+                boolean isDefault = v.asDefault() || (!anyDefault && i == 0);
 
                 product.addVariant(new ProductVariant(
                         tenant, product, v.name(),
                         v.priceDelta() == null ? BigDecimal.ZERO : v.priceDelta(),
-                        isDefault, v.sortOrder()));
+                        isDefault, v.order()));
             }
         }
 
@@ -111,8 +122,10 @@ public class MenuService {
 
     /**
      * Menuja e plotë: dy query gjithsej, pavarësisht sa produkte ka.
-     * E para sjell produktet me variantet dhe kategoritë;
-     * e dyta sjell lidhjet me grupet e modifikuesve.
+     *
+     * E para sjell produktet me variantet dhe kategoritë; e dyta sjell
+     * lidhjet me grupet e modifikuesve. Kjo është query-ja më e nxehtë
+     * e sistemit — terminali e thërret sa herë hapet.
      */
     @Transactional(readOnly = true)
     public List<ProductWithModifiers> fullMenu(UUID tenantId) {
@@ -144,6 +157,7 @@ public class MenuService {
 
     private Tenant requireTenant(UUID tenantId) {
         return tenants.findById(tenantId)
-                .orElseThrow(() -> new ResourceNotFoundException("Tenant nuk u gjet: " + tenantId));
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Tenant nuk u gjet: " + tenantId));
     }
 }

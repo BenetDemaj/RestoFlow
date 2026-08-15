@@ -10,6 +10,12 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Rregull i përgjithshëm për DTO-t e kërkesave: fushat opsionale kurrë
+ * primitive. Boolean, Integer, Long — jo boolean, int, long. Primitivi
+ * dështon te deserializimi kur klienti nuk e dërgon fushën, dhe gabimi
+ * del si 400 pa asnjë tregues se cila fushë e shkaktoi.
+ */
 public record CreateProductRequest(
 
         @NotBlank(message = "Emri është i detyrueshëm")
@@ -25,15 +31,34 @@ public record CreateProductRequest(
 
         UUID categoryId,
         UUID prepStationId,
+
+        /** NULL = merret grupi i parazgjedhur i tenantit gjatë porosisë. */
+        UUID taxGroupId,
+
         String imageUrl,
-        int sortOrder,
+        Integer sortOrder,
 
         @Valid List<VariantRequest> variants
 ) {
+    public int order() {
+        return sortOrder == null ? 0 : sortOrder;
+    }
+
     public record VariantRequest(
-            @NotBlank @Size(max = 100) String name,
+
+            @NotBlank @Size(max = 100)
+            String name,
+
             BigDecimal priceDelta,
-            boolean isDefault,
-            int sortOrder
-    ) { }
+            Boolean isDefault,
+            Integer sortOrder
+    ) {
+        public int order() {
+            return sortOrder == null ? 0 : sortOrder;
+        }
+
+        public boolean asDefault() {
+            return Boolean.TRUE.equals(isDefault);
+        }
+    }
 }
