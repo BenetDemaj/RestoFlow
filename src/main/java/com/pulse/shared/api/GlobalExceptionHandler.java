@@ -68,6 +68,11 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.LOCKED, "Llogaria e bllokuar",
                 ex.getMessage(), "account-locked");
     }
+    @ExceptionHandler(IllegalStateException.class)
+    public ProblemDetail handleIllegalState(IllegalStateException ex) {
+        return build(HttpStatus.CONFLICT, "Veprim i palejuar",
+                ex.getMessage(), "invalid-state");
+    }
 
     private ProblemDetail build(HttpStatus status, String title, String detail, String type) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
