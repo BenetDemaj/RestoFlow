@@ -2,6 +2,7 @@ package com.pulse.kitchen.service;
 
 import com.pulse.orders.domain.OutboxEvent;
 import com.pulse.orders.repository.OutboxRepository;
+import com.pulse.shared.metrics.PulseMetrics;
 import com.pulse.shared.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,18 +36,25 @@ public class OutboxPublisher {
     private final OutboxRepository outbox;
     private final SimpMessagingTemplate messaging;
     private final KitchenService kitchen;
+    private final PulseMetrics metrics;
 
     public OutboxPublisher(OutboxRepository outbox, SimpMessagingTemplate messaging,
-                           KitchenService kitchen) {
+                           KitchenService kitchen, PulseMetrics metrics) {
         this.outbox = outbox;
         this.messaging = messaging;
         this.kitchen = kitchen;
+        this.metrics = metrics;
     }
 
     @Scheduled(fixedDelay = 500)
     @Transactional
     public void publishPending() {
         List<OutboxEvent> pending = outbox.claimPending(BATCH_SIZE);
+
+        // Nëse kjo rri gjithmonë te kufiri i grupit, publisher-i s'po
+        // mban ritmin — dhe kuzhina po merr porositë me vonesë.
+        metrics.setOutboxBacklog(pending.size());
+
         if (pending.isEmpty()) {
             return;
         }

@@ -17,16 +17,34 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
+                // CSRF nuk vlen për një API pa cookies: token-i shkon në
+                // header, pra browser-i nuk e dërgon automatikisht.
                 .csrf(csrf -> csrf.disable())
+
+                // Pa sesione në server — gjithçka është në token.
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/**").permitAll()
+
+                        // PËRKOHËSISHT: krijimi i tenantit duhet të bëhet nga
+                        // platforma, jo publikisht. Mbyllet para prodhimit.
                         .requestMatchers(HttpMethod.POST, "/api/v1/tenants").permitAll()
+
+                        // Handshake-u i hapur me qëllim: browser-at s'dërgojnë
+                        // dot header-a gjatë tij. Token-i verifikohet te
+                        // korniza STOMP CONNECT, nga StompAuthInterceptor.
                         .requestMatchers("/ws/**").permitAll()
-                        .requestMatchers("/kds.html").permitAll()
-                        .requestMatchers("/actuator/health").permitAll()
+
+                        // Faqe prove — hiqet para prodhimit.
                         .requestMatchers("/kds.html", "/favicon.ico").permitAll()
+
+                        .requestMatchers("/actuator/health").permitAll()
+
+                        // Prometheus e lexon këtë çdo 15 sekonda. Në prodhim
+                        // kufizohet me rrjet ose me API key — jo publik.
+                        .requestMatchers("/actuator/prometheus").permitAll()
+
                         .anyRequest().authenticated()
                 )
 
@@ -37,6 +55,7 @@ public class SecurityConfig {
         return http.build();
     }
 
+    /** Lexon rolet nga claim-i "roles" dhe u vë prefiksin ROLE_. */
     private JwtAuthenticationConverter converter() {
         JwtGrantedAuthoritiesConverter authorities = new JwtGrantedAuthoritiesConverter();
         authorities.setAuthoritiesClaimName("roles");

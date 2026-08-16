@@ -19,6 +19,7 @@ import com.pulse.orders.repository.OrderCounterRepository;
 import com.pulse.orders.repository.OrderRepository;
 import com.pulse.orders.repository.OutboxRepository;
 import com.pulse.shared.api.ResourceNotFoundException;
+import com.pulse.shared.metrics.PulseMetrics;
 import com.pulse.tax.domain.TaxGroup;
 import com.pulse.tax.domain.TaxRate;
 import com.pulse.tax.repository.TaxGroupRepository;
@@ -58,13 +59,15 @@ public class OrderService {
     private final TaxCalculator taxCalculator;
     private final TaxRateRepository taxRates;
     private final TaxGroupRepository taxGroups;
+    private final PulseMetrics metrics;
 
     public OrderService(OrderRepository orders, OrderCounterRepository counters,
                         OutboxRepository outbox, ProductRepository products,
                         ModifierGroupRepository modifierGroups,
                         LocationRepository locations, TenantRepository tenants,
                         StockService stock, TaxCalculator taxCalculator,
-                        TaxRateRepository taxRates, TaxGroupRepository taxGroups) {
+                        TaxRateRepository taxRates, TaxGroupRepository taxGroups,
+                        PulseMetrics metrics) {
         this.orders = orders;
         this.counters = counters;
         this.outbox = outbox;
@@ -76,6 +79,7 @@ public class OrderService {
         this.taxCalculator = taxCalculator;
         this.taxRates = taxRates;
         this.taxGroups = taxGroups;
+        this.metrics = metrics;
     }
 
     /**
@@ -122,6 +126,8 @@ public class OrderService {
         order.recalculate();
         Order saved = orders.save(order);
         initialize(saved);
+
+        metrics.orderCreated();
         return saved;
     }
 
@@ -239,16 +245,25 @@ public class OrderService {
     }
 
     /**
-     * DËRGIMI NË KUZHINË — çasti ku stoku zbritet.
+     * DËRGIMI NË KUZHINË — rruga e nxehtë e gjithë sistemit.
      *
+     * Matja mbështjell të gjithë veprimin, sepse objektivi ynë ishte
+     * nga shtypja e "dërgo" deri te eventi për KDS: nën 300ms.
+     * Percentili 95 i kësaj metrike është shifra që e dëshmon.
+     */
+    @Transactional
+    public Order sendToKitchen(UUID orderId, UUID tenantId, UUID userId) {
+        return metrics.timeOrderSend(() -> doSendToKitchen(orderId, tenantId, userId));
+    }
+
+    /**
      * Të katërta ndodhin brenda TË NJËJTIT transaksion:
      *   1. Porosia kalon në status SENT
      *   2. Stoku zbritet sipas recetave ose lidhjes direkte
      *   3. Kostoja ngrihet për çdo rresht
      *   4. Eventi shkruhet për KDS-në
      */
-    @Transactional
-    public Order sendToKitchen(UUID orderId, UUID tenantId, UUID userId) {
+    private Order doSendToKitchen(UUID orderId, UUID tenantId, UUID userId) {
 
         Order order = orders.findByIdWithItems(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException(
@@ -282,9 +297,13 @@ public class OrderService {
 
         Map<UUID, LineCost> costByLine = new HashMap<>();
         for (var line : consumption.lines()) {
-            costByLine.put(line.lineId(), line.resolved()
-                    ? LineCost.costed(line.cost())
-                    : LineCost.noRecipe());
+            if (line.resolved()) {
+                costByLine.put(line.lineId(), LineCost.costed(line.cost()));
+            } else {
+                costByLine.put(line.lineId(), LineCost.noRecipe());
+                // Produkt pa recetë: marzhi i raportuar do të jetë i pjesshëm.
+                metrics.costUnknown();
+            }
         }
         order.applyCosts(costByLine);
 
@@ -334,6 +353,7 @@ public class OrderService {
                 {"orderId":"%s","reason":"%s"}
                 """.formatted(order.getId(), reason == null ? "" : reason)));
 
+        metrics.orderCancelled();
         return orders.save(order);
     }
 

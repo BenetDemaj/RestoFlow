@@ -15,11 +15,14 @@ public interface OutboxRepository extends JpaRepository<OutboxEvent, Long> {
      * secila merr evente të ndryshme pa pritur njëra-tjetrën.
      */
     @Query(value = """
-           SELECT * FROM outbox_events
-           WHERE processed_at IS NULL
-           ORDER BY id
-           LIMIT :limit
-           FOR UPDATE SKIP LOCKED
-           """, nativeQuery = true)
+            SELECT * FROM outbox_events
+            WHERE processed_at IS NULL
+            ORDER BY id
+            LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
     List<OutboxEvent> claimPending(int limit);
+    @Query(value = "SELECT count(*) FROM outbox_events WHERE processed_at IS NULL",
+            nativeQuery = true)
+    long countPending();
 }
