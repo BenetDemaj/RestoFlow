@@ -29,23 +29,21 @@ public class Role {
     protected Role() {
     }
 
-    public UUID getId() {
-        return id;
+    /**
+     * Rolet e sistemit i fut migrimi V4. Ky konstruktor ekziston që
+     * testet të mund t'i rikrijojnë kur pastrimi i tabelave i ka fshirë —
+     * një test nuk duhet të varet nga gjendja e mëparshme e databazës.
+     */
+    public Role(UUID id, UUID tenantId, String code, String name) {
+        this.id = id;
+        this.tenantId = tenantId;
+        this.code = code;
+        this.name = name;
     }
 
-    public UUID getTenantId() {
-        return tenantId;
-    }
-
-    public String getCode() {
-        return code;
-    }
-
-    public String getName() {
-        return name;
-    }
-
-    public boolean isSystemRole() {
-        return tenantId == null;
-    }
+    public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
+    public String getCode() { return code; }
+    public String getName() { return name; }
+    public boolean isSystemRole() { return tenantId == null; }
 }
