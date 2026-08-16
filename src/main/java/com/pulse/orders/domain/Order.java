@@ -205,6 +205,16 @@ public class Order {
         }
         this.costTotal = sum;
     }
+    /**
+     * Zbritja mbi gjithë faturën. Vlera negative e heq atë.
+     * Zbritjet për rresht janë veçmas, brenda lineTotal të tyre.
+     */
+    public void applyOrderDiscount(BigDecimal amount) {
+        this.discountTotal = this.discountTotal.add(amount);
+        if (this.discountTotal.signum() < 0) {
+            this.discountTotal = BigDecimal.ZERO;
+        }
+    }
 
     /** TRUE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
     public boolean hasUnknownCost() {

@@ -180,6 +180,18 @@ public class OrderItem {
             this.taxes.addAll(breakdown);
         }
     }
+    /**
+     * Zbritja mbi këtë rresht. Vlera negative e heq atë.
+     * lineTotal rillogaritet menjëherë, që totali i porosisë të mbetet
+     * i saktë pa asnjë hap shtesë.
+     */
+    public void applyDiscount(BigDecimal amount) {
+        this.discountAmount = this.discountAmount.add(amount);
+        if (this.discountAmount.signum() < 0) {
+            this.discountAmount = BigDecimal.ZERO;
+        }
+        recalculate();
+    }
 
     /** Çmimi i njësisë plus modifikuesit, shumëzuar me sasinë. */
     public void recalculate() {
