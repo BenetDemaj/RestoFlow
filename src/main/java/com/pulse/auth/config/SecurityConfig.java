@@ -26,6 +26,7 @@ public class SecurityConfig {
                         .requestMatchers("/ws/**").permitAll()
                         .requestMatchers("/kds.html").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
+                        .requestMatchers("/kds.html", "/favicon.ico").permitAll()
                         .anyRequest().authenticated()
                 )
 

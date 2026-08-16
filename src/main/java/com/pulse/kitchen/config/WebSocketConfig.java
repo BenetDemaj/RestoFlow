@@ -1,6 +1,7 @@
 package com.pulse.kitchen.config;
 
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
@@ -18,9 +19,14 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
+    private final StompAuthInterceptor authInterceptor;
+
+    public WebSocketConfig(StompAuthInterceptor authInterceptor) {
+        this.authInterceptor = authInterceptor;
+    }
+
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
-        // Ekranet abonohen te /topic/kitchen/{locationId}
         registry.enableSimpleBroker("/topic");
         registry.setApplicationDestinationPrefixes("/app");
     }
@@ -28,6 +34,17 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns("*");   // shtrëngohet para prodhimit
+                // Origjinat shtrëngohen para prodhimit — atëherë do të
+                // dihen domenet e vërteta të backoffice-it dhe KDS-së.
+                .setAllowedOriginPatterns("*");
+    }
+
+    /**
+     * Çdo mesazh hyrës kalon nga interceptor-i: CONNECT verifikon
+     * token-in, SUBSCRIBE kontrollon se destinacioni i takon tenantit.
+     */
+    @Override
+    public void configureClientInboundChannel(ChannelRegistration registration) {
+        registration.interceptors(authInterceptor);
     }
 }

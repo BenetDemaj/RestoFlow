@@ -21,23 +21,40 @@
 
 <script>
     const LOCATION_ID = '019feba4-a6fb-7090-b0ed-90f408602ef1';
+    const TOKEN = new URLSearchParams(location.search).get('token');
 
-    const status = document.getElementById('status');
-    const board = document.getElementById('board');
+    // Referencat merren me getElementById me qëllim: `status` dhe `board`
+    // pa këtë janë veti të window-it (window.status është një varg i vjetër
+    // i browser-it), pra shkrimi mbi to nuk prek fare faqen.
+    const statusEl = document.getElementById('status');
+    const boardEl = document.getElementById('board');
 
     const ws = new WebSocket('ws://localhost:8080/ws');
 
     ws.onopen = () => {
-        ws.send('CONNECT\naccept-version:1.2\nhost:localhost\n\n\0');
+        // Token-i shkon te korniza CONNECT, jo te handshake-i: browser-at
+        // s'dërgojnë dot header-a të personalizuar gjatë handshake-it.
+        ws.send('CONNECT\naccept-version:1.2\nhost:localhost\n'
+            + 'Authorization:Bearer ' + TOKEN + '\n\n\0');
+
         setTimeout(() => {
             ws.send('SUBSCRIBE\nid:sub-0\ndestination:/topic/kitchen/' + LOCATION_ID + '\n\n\0');
-            status.textContent = 'Lidhur — duke pritur porosi…';
+            statusEl.textContent = 'Lidhur — duke pritur porosi…';
         }, 300);
     };
 
     ws.onmessage = e => {
+        const raw = e.data;
+
+        // Serveri e refuzon abonimin te një lokacion i huaj — trego arsyen
+        // në vend që faqja të mbetet e heshtur.
+        if (raw.startsWith('ERROR')) {
+            statusEl.textContent = 'Refuzuar nga serveri';
+            return;
+        }
+
         // Korniza STOMP: koka, rresht bosh, pastaj trupi JSON.
-        const body = e.data.substring(e.data.indexOf('\n\n') + 2).replace(/\0/g, '');
+        const body = raw.substring(raw.indexOf('\n\n') + 2).replace(/\0/g, '');
         if (!body.trim().startsWith('{')) return;
 
         const { type, payload } = JSON.parse(body);
@@ -54,10 +71,14 @@
         const div = document.createElement('div');
         div.className = 'ticket';
         div.innerHTML = `<div class="num">#${payload.orderNumber}</div>${items}`;
-        board.prepend(div);
+        boardEl.prepend(div);
     };
 
-    ws.onclose = () => status.textContent = 'Lidhja u mbyll';
+    ws.onclose = () => statusEl.textContent = 'Lidhja u mbyll';
+
+    if (!TOKEN) {
+        statusEl.textContent = 'Mungon token-i te URL-ja (?token=...)';
+    }
 </script>
 </body>
 </html>
