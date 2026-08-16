@@ -1,6 +1,7 @@
 package com.pulse.auth.api;
 
 import com.pulse.auth.service.AuthService;
+import com.pulse.shared.tenant.TenantContext;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,24 +18,54 @@ public class AuthController {
         this.service = service;
     }
 
+    /**
+     * Konteksti vendoset KËTU, jo brenda shërbimit.
+     *
+     * TenantAwareDataSource e lexon kontekstin kur merret lidhja me
+     * databazën — dhe atë e merr Spring kur hap transaksionin, pra
+     * para se kodi brenda metodës @Transactional të ekzekutohet.
+     *
+     * Pastrimi në finally është i detyrueshëm: TenantFilter nuk e
+     * mbush kontekstin për këto endpoint-e (s'ka ende token), pra
+     * askush tjetër nuk do ta pastronte.
+     */
     @PostMapping("/login")
     public TokenResponse login(@Valid @RequestBody PasswordLoginRequest request) {
-        return TokenResponse.from(
-                service.loginWithPassword(request.tenantId(), request.email(), request.password()));
+        TenantContext.set(request.tenantId());
+        try {
+            return TokenResponse.from(service.loginWithPassword(
+                    request.tenantId(), request.email(), request.password()));
+        } finally {
+            TenantContext.clear();
+        }
     }
 
+    /** Tenanti del nga përdoruesi — shërbimi e vendos vetë kontekstin. */
     @PostMapping("/login/pin")
     public TokenResponse loginWithPin(@Valid @RequestBody PinLoginRequest request) {
-        return TokenResponse.from(service.loginWithPin(request.userId(), request.pin()));
+        try {
+            return TokenResponse.from(
+                    service.loginWithPin(request.userId(), request.pin()));
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     @PostMapping("/refresh")
     public TokenResponse refresh(@Valid @RequestBody RefreshRequest request) {
-        return TokenResponse.from(service.refresh(request.refreshToken()));
+        try {
+            return TokenResponse.from(service.refresh(request.refreshToken()));
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     @PostMapping("/logout")
     public void logout(@Valid @RequestBody RefreshRequest request) {
-        service.logout(request.refreshToken());
+        try {
+            service.logout(request.refreshToken());
+        } finally {
+            TenantContext.clear();
+        }
     }
 }

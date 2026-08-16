@@ -49,6 +49,7 @@ public abstract class AbstractIntegrationTest {
      */
     @BeforeEach
     void cleanDatabase() throws Exception {
+        TenantContext.clear();
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
 

@@ -2,6 +2,7 @@ package com.pulse.kitchen.service;
 
 import com.pulse.orders.domain.OutboxEvent;
 import com.pulse.orders.repository.OutboxRepository;
+import com.pulse.shared.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -63,27 +64,38 @@ public class OutboxPublisher {
         }
     }
 
+    /**
+     * Procesi i planifikuar s'ka kërkesë HTTP, pra as kontekst tenanti.
+     * Pa runAs, RLS do t'i bllokonte leximet e porosive dhe çdo event
+     * do të dështonte pa asnjë arsye të dukshme.
+     */
     private void dispatch(OutboxEvent event) {
-        switch (event.getEventType()) {
-            case "OrderSent" -> {
-                var ticket = kitchen.ticketFor(event.getAggregateId(), event.getTenantId());
-                send(ticket.locationId(), "TICKET_NEW", ticket);
+        TenantContext.runAs(event.getTenantId(), () -> {
+            switch (event.getEventType()) {
+                case "OrderSent" -> {
+                    var ticket = kitchen.ticketFor(event.getAggregateId(),
+                            event.getTenantId());
+                    send(ticket.locationId(), "TICKET_NEW", ticket);
+                }
+                case "OrderCancelled" -> {
+                    var ticket = kitchen.ticketFor(event.getAggregateId(),
+                            event.getTenantId());
+                    send(ticket.locationId(), "TICKET_CANCELLED", event.getAggregateId());
+                }
+                case "OrderClosed" -> {
+                    var ticket = kitchen.ticketFor(event.getAggregateId(),
+                            event.getTenantId());
+                    send(ticket.locationId(), "TICKET_CLOSED", event.getAggregateId());
+                }
+                default -> log.debug("Event i panjohur: {}", event.getEventType());
             }
-            case "OrderCancelled" -> {
-                send(locationOf(event), "TICKET_CANCELLED", event.getAggregateId());
-            }
-            default -> log.debug("Event i panjohur: {}", event.getEventType());
-        }
+        });
     }
 
     private void send(UUID locationId, String type, Object payload) {
         messaging.convertAndSend(
                 "/topic/kitchen/" + locationId,
                 new KitchenMessage(type, payload));
-    }
-
-    private UUID locationOf(OutboxEvent event) {
-        return kitchen.ticketFor(event.getAggregateId(), event.getTenantId()).locationId();
     }
 
     /** Zarfi që merr ekrani: lloji plus të dhënat. */

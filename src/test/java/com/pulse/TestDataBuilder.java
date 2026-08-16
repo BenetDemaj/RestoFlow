@@ -11,6 +11,7 @@ import com.pulse.menu.domain.Product;
 import com.pulse.menu.domain.ProductVariant;
 import com.pulse.menu.repository.CategoryRepository;
 import com.pulse.menu.repository.ProductRepository;
+import com.pulse.shared.tenant.TenantContext;
 import com.pulse.tax.domain.TaxGroup;
 import com.pulse.tax.domain.TaxRate;
 import com.pulse.tax.repository.TaxGroupRepository;
@@ -43,6 +44,9 @@ import java.util.UUID;
  * ka nevojë për të njëjtën gjendje fillestare — dhe përsëritja e saj në
  * çdo klasë testi do të bënte që një ndryshim i vogël në model të
  * kërkonte dhjetëra ndreqje.
+ *
+ * Mund të thirret disa herë brenda një testi për të krijuar tenant-ë
+ * të pavarur — pikërisht ajo që i duhet testeve të izolimit.
  */
 @Component
 public class TestDataBuilder {
@@ -96,16 +100,22 @@ public class TestDataBuilder {
 
     @Transactional
     public Scenario build() {
-        Tenant tenant = tenants.save(new Tenant("Bella Napoli",
-                "bella-" + UUID.randomUUID().toString().substring(0, 8)));
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+
+        Tenant tenant = tenants.save(new Tenant("Bella Napoli", "bella-" + suffix));
+
+        // Nga këtu tutje çdo shkrim prek tabela nën Row-Level Security.
+        // Pa kontekst, Postgres do t'i refuzonte të gjitha në heshtje.
+        TenantContext.set(tenant.getId());
 
         Location location = locations.save(new Location(
                 tenant, "Downtown",
                 new Address("412 Main St", "Austin", "Travis", "TX", "78701"),
                 "America/Chicago", LocalTime.of(4, 0)));
 
-        User owner = new User(tenant, "Benet Demaj",
-                "owner-" + UUID.randomUUID().toString().substring(0, 8) + "@test.com");
+        // Email unik për çdo skenar: constraint-i është unik brenda
+        // tenantit, por dy skenarë në të njëjtin test janë dy tenant-ë.
+        User owner = new User(tenant, "Benet Demaj", "owner-" + suffix + "@test.com");
         owner.setPasswordHash(encoder.encode("fjalekalim123"));
         owner = users.save(owner);
 
@@ -156,6 +166,7 @@ public class TestDataBuilder {
         UUID uid = owner.getId();
         UUID tid = tenant.getId();
         UUID lid = location.getId();
+
         stock.receiveStock(tid, lid, flour.getId(),
                 new BigDecimal("25000"), new BigDecimal("0.0012"), uid, "test");
         stock.receiveStock(tid, lid, cheese.getId(),
@@ -173,8 +184,8 @@ public class TestDataBuilder {
 
     /**
      * Rolin e merr nga migrimi, ose e krijon nëse pastrimi i testeve
-     * e ka fshirë. Testi nuk duhet të varet nga gjendja e mëparshme
-     * e databazës — kjo është arsyeja pse s'thërrasim orElseThrow.
+     * e ka fshirë. Një test nuk duhet të varet nga gjendja e mëparshme
+     * e databazës — prandaj nuk thërrasim orElseThrow.
      */
     private Role ownerRole() {
         return roles.findByCodeAndTenantIdIsNull("OWNER")
