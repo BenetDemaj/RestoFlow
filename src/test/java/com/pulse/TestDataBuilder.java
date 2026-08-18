@@ -29,7 +29,6 @@ import com.pulse.users.repository.UserRepository;
 import com.pulse.users.repository.UserRoleRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -40,10 +39,18 @@ import java.util.UUID;
  * Ndërton skenarin bazë të testeve: një restorant me një picë, katër
  * përbërës, receta për dy variante, taksat e Teksasit, dhe stok fillestar.
  *
- * Ekziston si komponent i veçantë sepse çdo test i zinxhirit porosi→stok
- * ka nevojë për të njëjtën gjendje fillestare — dhe përsëritja e saj në
- * çdo klasë testi do të bënte që një ndryshim i vogël në model të
- * kërkonte dhjetëra ndreqje.
+ * PA @Transactional me qëllim.
+ *
+ * TenantAwareDataSource e lexon kontekstin kur MERR lidhjen me databazën,
+ * dhe atë e merr Spring në fillim të një metode transaksionale. Nëse
+ * build() do të ishte @Transactional, lidhja do të merrej para se
+ * TenantContext.set() të ekzekutohej — dhe RLS do t'i refuzonte të
+ * gjitha insertimet me "new row violates row-level security policy".
+ *
+ * Pa transaksion të jashtëm, çdo repository.save() hap të vetin dhe
+ * merr një lidhje të re — pas vendosjes së kontekstit. Për të dhëna
+ * testi kjo është plotësisht e mjaftueshme: çdo test pastron tabelat
+ * në fillim, pra një ndërprerje në mes s'lë gjendje të papastër.
  *
  * Mund të thirret disa herë brenda një testi për të krijuar tenant-ë
  * të pavarur — pikërisht ajo që i duhet testeve të izolimit.
@@ -98,14 +105,15 @@ public class TestDataBuilder {
             UUID taxGroupId
     ) { }
 
-    @Transactional
     public Scenario build() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
 
+        // Tenanti krijohet i pari dhe pa kontekst: politika e tabelës
+        // tenants e lejon insertimin (WITH CHECK true), sepse një tenant
+        // i ri s'mund ta ketë ende kontekstin e vet.
         Tenant tenant = tenants.save(new Tenant("Bella Napoli", "bella-" + suffix));
 
         // Nga këtu tutje çdo shkrim prek tabela nën Row-Level Security.
-        // Pa kontekst, Postgres do t'i refuzonte të gjitha në heshtje.
         TenantContext.set(tenant.getId());
 
         Location location = locations.save(new Location(
@@ -114,7 +122,7 @@ public class TestDataBuilder {
                 "America/Chicago", LocalTime.of(4, 0)));
 
         // Email unik për çdo skenar: constraint-i është unik brenda
-        // tenantit, por dy skenarë në të njëjtin test janë dy tenant-ë.
+        // tenantit, por dy skenarë në një test janë dy tenant-ë.
         User owner = new User(tenant, "Benet Demaj", "owner-" + suffix + "@test.com");
         owner.setPasswordHash(encoder.encode("fjalekalim123"));
         owner = users.save(owner);
@@ -189,8 +197,9 @@ public class TestDataBuilder {
      */
     private Role ownerRole() {
         return roles.findByCodeAndTenantIdIsNull("OWNER")
-                .orElseGet(() -> roles.save(
-                        new Role(OWNER_ROLE_ID, null, "OWNER", "Pronar")));
+                .orElseThrow(() -> new IllegalStateException(
+                        "Rolet e sistemit mungojnë te databaza e testeve — "
+                                + "riaplikoji migrimet ose futi me dorë"));
     }
 
     private UUID variantId(Product product, String name) {

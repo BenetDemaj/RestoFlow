@@ -1,5 +1,6 @@
 package com.pulse;
 
+import com.pulse.shared.tenant.TenantContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -36,20 +37,20 @@ public abstract class AbstractIntegrationTest {
      * i rivendos sekuencat. Migrimet nuk ri-ekzekutohen — skema mbetet,
      * vetëm të dhënat pastrohen.
      *
-     * flyway_schema_history përjashtohet me qëllim: fshirja e saj do
-     * ta detyronte Flyway t'i riaplikonte të 13 migrimet për çdo test.
-     */
-    /**
-     * Pastrim para çdo testi.
+     * Dy tabela përjashtohen:
+     *   flyway_schema_history — fshirja e saj do ta detyronte Flyway
+     *       t'i riaplikonte të gjitha migrimet për çdo test
+     *   roles — rolet e sistemit janë të dhëna referencë nga migrimi
+     *       V4, jo të dhëna testi
      *
-     * roles përjashtohet bashkë me flyway_schema_history: rolet e
-     * sistemit (OWNER, MANAGER, WAITER...) i fut migrimi V4 si të dhëna
-     * referencë, jo si të dhëna testi. Fshirja e tyre do t'i linte
-     * tabelat bosh përgjithmonë — Flyway s'i rikthen migrimet e aplikuara.
+     * Konteksti i tenantit pastrohet i pari: TRUNCATE është DDL dhe
+     * nuk preket nga RLS, por një kontekst i mbetur nga testi i
+     * mëparshëm do të rridhte te ky.
      */
     @BeforeEach
     void cleanDatabase() throws Exception {
         TenantContext.clear();
+
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
 

@@ -69,4 +69,32 @@ public class OrderController {
                 .map(OrderResponse::from)
                 .toList();
     }
+    /**
+     * Shton artikuj në një porosi ekzistuese.
+     * Klienti porosit pije, pastaj ushqim, pastaj ëmbëlsirë —
+     * të treja në të njëjtën faturë.
+     */
+    @PostMapping("/{id}/items")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER','WAITER','CASHIER')")
+    public OrderResponse addItems(@PathVariable UUID id,
+                                  @Valid @RequestBody AddItemsRequest request,
+                                  CurrentUser user) {
+        return OrderResponse.from(service.addItems(id, user.tenantId(), request));
+    }
+
+    /**
+     * Anulon një artikull të vetëm.
+     *
+     * Kërkon rol menaxherial: anulimi pas përgatitjes është pikë e
+     * njohur abuzimi, dhe arsyeja plus autori ruhen përgjithmonë.
+     */
+    @PostMapping("/{id}/items/{itemId}/void")
+    @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
+    public OrderResponse voidItem(@PathVariable UUID id,
+                                  @PathVariable UUID itemId,
+                                  @Valid @RequestBody VoidItemRequest request,
+                                  CurrentUser user) {
+        return OrderResponse.from(service.voidItem(
+                id, itemId, user.tenantId(), user.userId(), request.reason()));
+    }
 }

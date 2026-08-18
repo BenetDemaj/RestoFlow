@@ -187,33 +187,28 @@ public class Order {
     }
 
     /**
-     * Ngrin koston për çdo rresht dhe mbledh totalin prej tyre.
+     * Ngrin koston për rreshtat e dërguar tani, pastaj rillogarit
+     * totalin nga TË GJITHË rreshtat aktivë.
      *
-     * Totali del nga mbledhja e lineCost, jo nga një llogaritje e
-     * veçantë — kështu shuma e rreshtave përputhet gjithmonë me
-     * totalin, pa asnjë qindarkë të humbur nga rrumbullakimi.
+     * Kur porosia dërgohet disa herë — pijet, ushqimi, ëmbëlsira —
+     * kjo metodë thirret disa herë. Totali duhet të mbledhë edhe
+     * kostot e ngrira më parë, jo vetëm ato të kësaj here.
      */
     public void applyCosts(Map<UUID, LineCost> costByLine) {
-        BigDecimal sum = BigDecimal.ZERO;
         for (OrderItem item : items) {
             LineCost cost = costByLine.get(item.getId());
-            if (cost == null) {
-                continue;   // artikull i anuluar — nuk u konsumua
+            if (cost != null) {
+                item.applyCost(cost);
             }
-            item.applyCost(cost);
-            sum = sum.add(cost.amount());
+        }
+
+        BigDecimal sum = BigDecimal.ZERO;
+        for (OrderItem item : items) {
+            if (item.getStatus() != OrderItemStatus.VOID) {
+                sum = sum.add(item.getLineCost());
+            }
         }
         this.costTotal = sum;
-    }
-    /**
-     * Zbritja mbi gjithë faturën. Vlera negative e heq atë.
-     * Zbritjet për rresht janë veçmas, brenda lineTotal të tyre.
-     */
-    public void applyOrderDiscount(BigDecimal amount) {
-        this.discountTotal = this.discountTotal.add(amount);
-        if (this.discountTotal.signum() < 0) {
-            this.discountTotal = BigDecimal.ZERO;
-        }
     }
 
     /** TRUE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
@@ -228,8 +223,10 @@ public class Order {
     }
 
     /**
-     * Dërgimi në kuzhinë. Kthen false nëse porosia ishte tashmë e
-     * dërguar, që thirrja e dyfishtë të mos zbresë stokun dy herë.
+     * Dërgimi i parë në kuzhinë. Kthen false nëse porosia ishte tashmë
+     * e dërguar, që thirrja e dyfishtë të mos zbresë stokun dy herë.
+     *
+     * Mbahet për pajtueshmëri; rrjedha aktuale përdor markNewItemsSent().
      */
     public boolean markSent() {
         if (status != OrderStatus.OPEN) {
@@ -241,6 +238,62 @@ public class Order {
             item.markSent();
         }
         return true;
+    }
+
+    /**
+     * A ka artikuj që s'janë dërguar ende?
+     *
+     * Kur klienti porosit ëmbëlsirë pas ushqimit, porosia është tashmë
+     * SENT — por artikujt e rinj janë NEW dhe presin dërgimin e tyre.
+     */
+    public boolean hasUnsentItems() {
+        for (OrderItem item : items) {
+            if (item.getStatus() == OrderItemStatus.NEW) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Dërgon VETËM artikujt e padërguar dhe kthen listën e tyre.
+     *
+     * Ndryshe nga markSent(), kjo mund të thirret disa herë gjatë
+     * jetës së një porosie — një herë për pijet, një për ushqimin,
+     * një për ëmbëlsirën. Stoku zbritet vetëm për ata që kthehen këtu.
+     *
+     * Pa këtë ndarje, dërgimi i dytë do të zbriste sërish përbërësit
+     * e ushqimit që tashmë ishte gatuar.
+     */
+    public List<OrderItem> markNewItemsSent() {
+        List<OrderItem> justSent = new ArrayList<>();
+
+        for (OrderItem item : items) {
+            if (item.getStatus() == OrderItemStatus.NEW) {
+                item.markSent();
+                justSent.add(item);
+            }
+        }
+
+        if (!justSent.isEmpty()) {
+            if (status == OrderStatus.OPEN) {
+                this.status = OrderStatus.SENT;
+            }
+            if (sentAt == null) {
+                this.sentAt = OffsetDateTime.now();
+            }
+        }
+
+        return justSent;
+    }
+
+    /**
+     * Porosia pranon ndryshime vetëm sa kohë s'është mbyllur.
+     * Pas pagesës, shtimi ose anulimi i artikujve do të thoshte
+     * ndryshim i një fature tashmë të lëshuar.
+     */
+    public boolean acceptsChanges() {
+        return status != OrderStatus.CLOSED && status != OrderStatus.CANCELLED;
     }
 
     /**
@@ -261,6 +314,17 @@ public class Order {
         this.paidTotal = this.paidTotal.subtract(amount);
         if (tip != null) {
             this.tipTotal = this.tipTotal.subtract(tip);
+        }
+    }
+
+    /**
+     * Zbritja mbi gjithë faturën. Vlera negative e heq atë.
+     * Zbritjet për rresht janë veçmas, brenda lineTotal të tyre.
+     */
+    public void applyOrderDiscount(BigDecimal amount) {
+        this.discountTotal = this.discountTotal.add(amount);
+        if (this.discountTotal.signum() < 0) {
+            this.discountTotal = BigDecimal.ZERO;
         }
     }
 
