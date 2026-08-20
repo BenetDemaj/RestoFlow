@@ -37,11 +37,25 @@ public abstract class AbstractIntegrationTest {
      * i rivendos sekuencat. Migrimet nuk ri-ekzekutohen — skema mbetet,
      * vetëm të dhënat pastrohen.
      *
-     * Dy tabela përjashtohen:
+     * Dy tabela përjashtohen nga LISTA e TRUNCATE:
      *   flyway_schema_history — fshirja e saj do ta detyronte Flyway
      *       t'i riaplikonte të gjitha migrimet për çdo test
      *   roles — rolet e sistemit janë të dhëna referencë nga migrimi
      *       V4, jo të dhëna testi
+     *
+     * Përjashtimi i roles nga lista NUK MJAFTON: roles.tenant_id ka
+     * FK te tenants, dhe tenants ËSHTË në listë. CASCADE e Postgres-it
+     * ndjek FK-të drejt tabelave që i referojnë ato të TRUNCATE-uara —
+     * pra truncat-imi i tenants zbraz roles gjithsesi, sado që emri i
+     * saj s'shfaqet në komandë. Prandaj rolet e sistemit (tenant_id
+     * IS NULL) ruhen përpara dhe rikthehen menjëherë pas.
+     *
+     * Rikthimi kërkon çaktivizim të përkohshëm të RLS: FORCE ROW LEVEL
+     * SECURITY (V14) e bllokon çdo INSERT me tenant_id NULL, madje
+     * edhe pronarin e tabelës — me qëllim, që askush veç migrimeve të
+     * mos krijojë role sistemi nga aplikacioni (V15). Këtu është
+     * restaurim i gjendjes origjinale, jo krijim i ri, prandaj
+     * anashkalimi është i drejtë brenda po atij transaksioni.
      *
      * Konteksti i tenantit pastrohet i pari: TRUNCATE është DDL dhe
      * nuk preket nga RLS, por një kontekst i mbetur nga testi i
@@ -59,6 +73,10 @@ public abstract class AbstractIntegrationTest {
                 DECLARE
                     tables TEXT;
                 BEGIN
+                    DROP TABLE IF EXISTS _system_roles_backup;
+                    CREATE TEMP TABLE _system_roles_backup AS
+                        SELECT * FROM roles WHERE tenant_id IS NULL;
+
                     SELECT string_agg(quote_ident(tablename), ', ')
                     INTO tables
                     FROM pg_tables
@@ -68,6 +86,14 @@ public abstract class AbstractIntegrationTest {
                     IF tables IS NOT NULL THEN
                         EXECUTE 'TRUNCATE TABLE ' || tables || ' RESTART IDENTITY CASCADE';
                     END IF;
+
+                    ALTER TABLE roles DISABLE ROW LEVEL SECURITY;
+                    DELETE FROM roles;
+                    INSERT INTO roles SELECT * FROM _system_roles_backup;
+                    ALTER TABLE roles ENABLE ROW LEVEL SECURITY;
+                    ALTER TABLE roles FORCE ROW LEVEL SECURITY;
+
+                    DROP TABLE _system_roles_backup;
                 END $$;
                 """);
         }

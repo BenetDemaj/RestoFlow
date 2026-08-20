@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    enabled: true
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  jackson:
+    default-property-inclusion: non_null
+
+logging:
+  level:
+    org.flywaydb: INFO

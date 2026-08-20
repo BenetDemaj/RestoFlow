@@ -38,17 +38,22 @@ public class AuthService {
     private final UserRepository users;
     private final UserRoleRepository userRoles;
     private final RefreshTokenRepository refreshTokens;
+    private final LoginAttemptRecorder attempts;
+    private final LockoutRecorder lockout;
     private final PasswordEncoder encoder;
     private final TokenService tokens;
     private final TenantLookup lookup;
 
     public AuthService(UserRepository users, UserRoleRepository userRoles,
                        RefreshTokenRepository refreshTokens,
+                       LoginAttemptRecorder attempts, LockoutRecorder lockout,
                        PasswordEncoder encoder, TokenService tokens,
                        TenantLookup lookup) {
         this.users = users;
         this.userRoles = userRoles;
         this.refreshTokens = refreshTokens;
+        this.attempts = attempts;
+        this.lockout = lockout;
         this.encoder = encoder;
         this.tokens = tokens;
         this.lookup = lookup;
@@ -64,13 +69,22 @@ public class AuthService {
      * controller-i para se të hyjë këtu.
      */
     @Transactional
-    public Tokens loginWithPassword(UUID tenantId, String email, String password) {
-        User user = users.findByTenantIdAndEmail(tenantId, email.trim().toLowerCase())
-                // Mesazh i njëjtë për email që s'ekziston dhe fjalëkalim të
-                // gabuar: ndryshe sulmuesi mëson cilat email-e janë të regjistruara.
-                .orElseThrow(() -> new BadCredentialsException("Kredenciale të pasakta"));
+    public Tokens loginWithPassword(UUID tenantId, String email, String password,
+                                    String ipAddress) {
+        String normalizedEmail = email.trim().toLowerCase();
+        User user = users.findByTenantIdAndEmail(tenantId, normalizedEmail).orElse(null);
 
-        return authenticate(user, () -> user.matchesPassword(password, encoder));
+        if (user == null) {
+            // S'ka user për ta lidhur — regjistrohet vetëm ajo që dihet:
+            // tenanti i pretenduar dhe emaili i provuar.
+            attempts.record(tenantId, null, normalizedEmail, "PASSWORD", false, ipAddress);
+            // Mesazh i njëjtë për email që s'ekziston dhe fjalëkalim të
+            // gabuar: ndryshe sulmuesi mëson cilat email-e janë të regjistruara.
+            throw new BadCredentialsException("Kredenciale të pasakta");
+        }
+
+        return authenticate(user, () -> user.matchesPassword(password, encoder),
+                "PASSWORD", ipAddress);
     }
 
     // ---------------- Kyçja me PIN ----------------
@@ -83,17 +97,26 @@ public class AuthService {
      * PA @Transactional: gjen tenantin, vendos kontekstin, pastaj
      * thërret metodën transaksionale.
      */
-    public Tokens loginWithPin(UUID userId, String pin) {
-        TenantContext.set(lookup.byUserId(userId));
-        return completePinLogin(userId, pin);
+    public Tokens loginWithPin(UUID userId, String pin, String ipAddress) {
+        UUID tenantId;
+        try {
+            tenantId = lookup.byUserId(userId);
+        } catch (BadCredentialsException e) {
+            // userId s'ekziston fare — s'ka tenant për ta vendosur si
+            // kontekst, por përpjekja regjistrohet gjithsesi.
+            attempts.record(null, userId, null, "PIN", false, ipAddress);
+            throw e;
+        }
+        TenantContext.set(tenantId);
+        return completePinLogin(userId, pin, ipAddress);
     }
 
     @Transactional
-    public Tokens completePinLogin(UUID userId, String pin) {
+    public Tokens completePinLogin(UUID userId, String pin, String ipAddress) {
         User user = users.findById(userId)
                 .orElseThrow(() -> new BadCredentialsException("Kredenciale të pasakta"));
 
-        return authenticate(user, () -> user.matchesPin(pin, encoder));
+        return authenticate(user, () -> user.matchesPin(pin, encoder), "PIN", ipAddress);
     }
 
     // ---------------- Rifreskimi ----------------
@@ -158,24 +181,41 @@ public class AuthService {
 
     // ---------------- ndihmëse ----------------
 
-    private Tokens authenticate(User user, BooleanSupplier check) {
+    private Tokens authenticate(User user, BooleanSupplier check, String method,
+                                String ipAddress) {
         if (!user.isActive()) {
+            recordAttempt(user, method, false, ipAddress);
             throw new BadCredentialsException("Kredenciale të pasakta");
         }
         if (user.isLocked()) {
+            recordAttempt(user, method, false, ipAddress);
             throw new LockedException("Llogaria është e bllokuar përkohësisht");
         }
 
         if (!check.getAsBoolean()) {
-            user.recordFailedLogin();
-            users.save(user);
+            // REQUIRES_NEW: shih LockoutRecorder — përndryshe numëruesi
+            // do të zhdukej me rollback-un e po atij BadCredentialsException.
+            lockout.recordFailure(user.getId());
+            recordAttempt(user, method, false, ipAddress);
             throw new BadCredentialsException("Kredenciale të pasakta");
         }
 
         user.recordSuccessfulLogin();
         users.save(user);
 
-        return buildTokens(user);
+        // Regjistrohet PAS buildTokens(), jo para: rreshti i suksesit
+        // shkruhet me transaksion të vetin (REQUIRES_NEW) dhe do të
+        // ngelte i tillë edhe nëse lëshimi i token-ave dështon më pas —
+        // duke thënë "kyçje e suksesshme" për një kyçje që në fakt
+        // s'përfundoi.
+        Tokens issued = buildTokens(user);
+        recordAttempt(user, method, true, ipAddress);
+        return issued;
+    }
+
+    private void recordAttempt(User user, String method, boolean success, String ipAddress) {
+        attempts.record(user.getTenant().getId(), user.getId(), user.getEmail(),
+                method, success, ipAddress);
     }
 
     private Tokens buildTokens(User user) {

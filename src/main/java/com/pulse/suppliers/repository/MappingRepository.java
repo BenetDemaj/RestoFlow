@@ -9,6 +9,17 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Përputhjet mes tekstit të faturës dhe përbërësve tanë.
+ *
+ * Çdo query bën JOIN FETCH mbi ingredient DHE supplier, sepse
+ * MappingResponse i lexon të dyja emrat. Pa këtë, serializimi te
+ * controller-i dështon me LazyInitializationException — sesioni
+ * është mbyllur atje, dhe open-in-view është i çaktivizuar me qëllim.
+ *
+ * LEFT për supplier: një përputhje mund të jetë e përgjithshme,
+ * pa u lidhur me asnjë furnitor të caktuar.
+ */
 public interface MappingRepository extends JpaRepository<SupplierProductMapping, UUID> {
 
     Optional<SupplierProductMapping> findByIdAndTenantId(UUID id, UUID tenantId);
@@ -18,11 +29,11 @@ public interface MappingRepository extends JpaRepository<SupplierProductMapping,
      *
      * Ngarkohen njëherësh dhe kërkimi bëhet në memorie: një faturë me
      * 40 rreshta do të bënte 40 query nëse do t'i kërkonim një nga një.
-     * JOIN FETCH mbi ingredient sepse na duhet gjithmonë emri dhe njësia.
      */
     @Query("""
            select m from SupplierProductMapping m
            join fetch m.ingredient
+           left join fetch m.supplier
            where m.tenant.id = :tenantId
              and (m.supplier.id = :supplierId or m.supplier is null)
            """)
@@ -32,6 +43,7 @@ public interface MappingRepository extends JpaRepository<SupplierProductMapping,
     @Query("""
            select m from SupplierProductMapping m
            join fetch m.ingredient
+           left join fetch m.supplier
            where m.tenant.id = :tenantId and m.barcode = :barcode
            """)
     Optional<SupplierProductMapping> findByBarcode(@Param("tenantId") UUID tenantId,
@@ -40,11 +52,17 @@ public interface MappingRepository extends JpaRepository<SupplierProductMapping,
     @Query("""
            select m from SupplierProductMapping m
            join fetch m.ingredient
+           left join fetch m.supplier
            where m.tenant.id = :tenantId
            order by m.ingredient.name
            """)
     List<SupplierProductMapping> findAllForTenant(@Param("tenantId") UUID tenantId);
 
+    /**
+     * A ekziston tashmë një përputhje për këtë tekst?
+     * Kontrollohet para ruajtjes, sepse constraint-i unik shkelet
+     * vetëm gjatë flush-it — kur transaksioni ka rënë tashmë.
+     */
     @Query("""
            select count(m) > 0 from SupplierProductMapping m
            where m.tenant.id = :tenantId

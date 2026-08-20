@@ -2,6 +2,7 @@ package com.pulse.auth.api;
 
 import com.pulse.auth.service.AuthService;
 import com.pulse.shared.tenant.TenantContext;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,11 +31,13 @@ public class AuthController {
      * askush tjetër nuk do ta pastronte.
      */
     @PostMapping("/login")
-    public TokenResponse login(@Valid @RequestBody PasswordLoginRequest request) {
+    public TokenResponse login(@Valid @RequestBody PasswordLoginRequest request,
+                               HttpServletRequest httpRequest) {
         TenantContext.set(request.tenantId());
         try {
             return TokenResponse.from(service.loginWithPassword(
-                    request.tenantId(), request.email(), request.password()));
+                    request.tenantId(), request.email(), request.password(),
+                    httpRequest.getRemoteAddr()));
         } finally {
             TenantContext.clear();
         }
@@ -42,10 +45,11 @@ public class AuthController {
 
     /** Tenanti del nga përdoruesi — shërbimi e vendos vetë kontekstin. */
     @PostMapping("/login/pin")
-    public TokenResponse loginWithPin(@Valid @RequestBody PinLoginRequest request) {
+    public TokenResponse loginWithPin(@Valid @RequestBody PinLoginRequest request,
+                                      HttpServletRequest httpRequest) {
         try {
-            return TokenResponse.from(
-                    service.loginWithPin(request.userId(), request.pin()));
+            return TokenResponse.from(service.loginWithPin(
+                    request.userId(), request.pin(), httpRequest.getRemoteAddr()));
         } finally {
             TenantContext.clear();
         }
