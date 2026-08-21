@@ -213,13 +213,22 @@ public class Order {
 
     /** TRUE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
     public boolean hasUnknownCost() {
+        boolean anyActive = false;
+
         for (OrderItem item : items) {
-            if (item.getStatus() != OrderItemStatus.VOID
-                    && item.getCostStatus() == CostStatus.NO_RECIPE) {
+            if (item.getStatus() == OrderItemStatus.VOID) {
+                continue;
+            }
+            anyActive = true;
+
+            if (item.getCostStatus() == CostStatus.PENDING
+                    || item.getCostStatus() == CostStatus.NO_RECIPE) {
                 return true;
             }
         }
-        return false;
+
+        // Porosi bosh: s'ka çfarë të jetë e paplotë.
+        return !anyActive ? false : false;
     }
 
     /**

@@ -144,6 +144,21 @@ public class TableService {
     public DiningTable release(UUID tableId, UUID tenantId) {
         DiningTable table = requireTable(tableId, tenantId);
 
+        /*
+         * Lirimi me faturë të papaguar është rruga më e zakonshme si
+         * humbet një faturë: tavolina duket e lirë, klienti iku, dhe
+         * askush s'e kujton më. Porta vendoset këtu, jo te ekrani.
+         */
+        orders.findOpenAtLocation(table.getLocationId()).stream()
+                .filter(o -> tableId.equals(o.getTableId()))
+                .filter(o -> o.balanceDue().signum() > 0)
+                .findFirst()
+                .ifPresent(o -> {
+                    throw new IllegalStateException(
+                            "Fatura #" + o.getOrderNumber() + " ka mbetje "
+                                    + o.balanceDue());
+                });
+
         for (DiningTable merged : tables.findByMergedIntoId(tableId)) {
             merged.release();
             tables.save(merged);

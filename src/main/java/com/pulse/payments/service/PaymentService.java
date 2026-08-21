@@ -1,10 +1,14 @@
 package com.pulse.payments.service;
 
 import com.pulse.orders.domain.Order;
+import com.pulse.orders.domain.OrderStatus;
 import com.pulse.orders.domain.OutboxEvent;
 import com.pulse.orders.repository.OrderRepository;
 import com.pulse.orders.repository.OutboxRepository;
-import com.pulse.payments.domain.*;
+import com.pulse.payments.domain.CashSession;
+import com.pulse.payments.domain.Payment;
+import com.pulse.payments.domain.PaymentMethod;
+import com.pulse.payments.domain.PaymentRefund;
 import com.pulse.payments.repository.CashSessionRepository;
 import com.pulse.payments.repository.PaymentRefundRepository;
 import com.pulse.payments.repository.PaymentRepository;
@@ -16,9 +20,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class PaymentService {
@@ -75,7 +81,32 @@ public class PaymentService {
                         "Sesioni nuk u gjet: " + sessionId));
 
         if (!session.isOpen()) {
-            throw new IllegalArgumentException("Sesioni është tashmë i mbyllur");
+            throw new IllegalStateException("Sesioni është tashmë i mbyllur");
+        }
+
+        /*
+         * Porositë e hapura TË KËSAJ DITE e bëjnë barazimin e pakuptimtë:
+         * paratë e tyre s'kanë hyrë ende, prandaj çdo diferencë do të
+         * dukej si mungesë. Dhe një faturë e harruar e hapur do të
+         * humbte përgjithmonë pas mbylljes së ndërrimit.
+         *
+         * Ditët e kaluara përjashtohen me qëllim: ato janë problem i
+         * veçantë — fatura të harruara që duhen pastruar nga menaxheri,
+         * jo pengesë për ndërrimin e sotëm.
+         */
+        LocalDate today = LocalDate.now();
+
+        List<Order> stillOpen = orders.findOpenAtLocation(session.getLocationId())
+                .stream()
+                .filter(o -> today.equals(o.getBusinessDate()))
+                .toList();
+
+        if (!stillOpen.isEmpty()) {
+            String numbers = stillOpen.stream()
+                    .map(o -> "#" + o.getOrderNumber())
+                    .distinct()
+                    .collect(Collectors.joining(", "));
+            throw new IllegalStateException("Ka fatura të pambyllura: " + numbers);
         }
 
         BigDecimal cashTaken = payments.cashTotalForSession(sessionId);
@@ -121,7 +152,7 @@ public class PaymentService {
 
         Order order = requireOrder(orderId, tenantId);
 
-        if (order.getStatus() == com.pulse.orders.domain.OrderStatus.CANCELLED) {
+        if (order.getStatus() == OrderStatus.CANCELLED) {
             throw new IllegalArgumentException("Porosia është e anuluar");
         }
 
@@ -148,11 +179,24 @@ public class PaymentService {
             payment.recordCard(provider, providerTxnId, cardLast4, cardBrand);
         }
 
-        // Paratë në dorë lidhen me sesionin e arkës, që mbyllja e
-        // ndërrimit të dijë sa duhet të ketë sirtari.
+        /*
+         * Paratë në dorë lidhen me sesionin e arkës, që mbyllja e
+         * ndërrimit të dijë sa duhet të ketë sirtari.
+         *
+         * Pa sesion, pagesa do të mbetej jashtë barazimit — dhe sirtari
+         * do të tregonte tepricë që askush s'e shpjegon dot. Prandaj
+         * refuzohet, jo pranohet në heshtje.
+         *
+         * Kartat nuk kërkojnë sesion: ato shkojnë te llogaria bankare,
+         * jo në sirtar.
+         */
         if (method == PaymentMethod.CASH) {
-            sessions.findByLocationIdAndStatus(order.getLocationId(), "OPEN")
-                    .ifPresent(s -> payment.attachToSession(s.getId()));
+            CashSession open = sessions
+                    .findByLocationIdAndStatus(order.getLocationId(), "OPEN")
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Nuk ka sesion arke të hapur — hapeni para se të "
+                                    + "pranoni para në dorë"));
+            payment.attachToSession(open.getId());
         }
 
         Payment saved = payments.save(payment);

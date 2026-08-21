@@ -55,11 +55,20 @@ public record OrderResponse(
     public record ModifierResponse(UUID modifierId, String name, BigDecimal priceDelta) { }
 
     public static OrderResponse from(Order o) {
-        // Marzhi bruto: sa përqind e shitjes mbetet pas kostos së ushqimit.
+        /*
+         * Marzhi llogaritet mbi shitjen NETO, jo mbi nëntotalin.
+         *
+         * Nëse fatura prej 40 zbritet me 7, restoranti arkëton 33 —
+         * dhe marzhi është mbi ato 33. Llogaritja mbi 40 e tregon
+         * biznesin më fitimprurës sesa është, dhe gabimi shumëzohet
+         * sepse kjo fushë ushqen raportin ditor dhe atë të produkteve.
+         */
+        BigDecimal net = o.getSubtotal().subtract(o.getDiscountTotal());
+
         BigDecimal margin = BigDecimal.ZERO;
-        if (o.getSubtotal().signum() > 0) {
-            margin = o.getSubtotal().subtract(o.getCostTotal())
-                    .divide(o.getSubtotal(), 4, RoundingMode.HALF_UP)
+        if (net.signum() > 0) {
+            margin = net.subtract(o.getCostTotal())
+                    .divide(net, 4, RoundingMode.HALF_UP)
                     .multiply(BigDecimal.valueOf(100));
         }
 
