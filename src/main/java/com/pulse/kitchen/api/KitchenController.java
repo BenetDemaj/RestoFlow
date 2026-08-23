@@ -42,7 +42,7 @@ public class KitchenController {
         // Njofto menjëherë të gjitha ekranet — përfshirë monitorin e sallës,
         // që kamarieri ta dijë se pjata është gati pa pyetur kuzhinën.
         messaging.convertAndSend("/topic/kitchen/" + ticket.locationId(),
-                new com.pulse.kitchen.service.OutboxPublisher.KitchenMessage(
+                new com.pulse.kitchen.service.OutboxDispatcher.KitchenMessage(
                         "TICKET_UPDATED", ticket));
 
         return ticket;

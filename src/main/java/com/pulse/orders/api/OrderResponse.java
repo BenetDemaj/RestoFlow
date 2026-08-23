@@ -25,8 +25,9 @@ public record OrderResponse(
         BigDecimal taxTotal,
         BigDecimal total,
         BigDecimal costTotal,
+        /** NULL kur kostoja s'është e plotë — shih koment te from(). */
         BigDecimal margin,
-        /** FALSE nëse ndonjë artikull s'ka recetë — marzhi është i pjesshëm. */
+        /** FALSE nëse ndonjë artikull s'ka recetë ose s'është kostuar ende. */
         boolean costComplete,
         OffsetDateTime openedAt,
         OffsetDateTime sentAt,
@@ -64,9 +65,18 @@ public record OrderResponse(
          * sepse kjo fushë ushqen raportin ditor dhe atë të produkteve.
          */
         BigDecimal net = o.getSubtotal().subtract(o.getDiscountTotal());
+        boolean complete = !o.hasUnknownCost();
 
-        BigDecimal margin = BigDecimal.ZERO;
-        if (net.signum() > 0) {
+        /*
+         * Marzhi raportohet VETËM kur kostoja është e plotë.
+         *
+         * Me një artikull pa recetë, sistemi do ta llogariste sikur ai
+         * të mos kushtonte asgjë — dhe do të tregonte 100% mbi një
+         * faturë ku ushqimi kushton diçka që askush s'e ka futur ende.
+         * Një fushë boshe është më e ndershme se një numër i rremë.
+         */
+        BigDecimal margin = null;
+        if (complete && net.signum() > 0) {
             margin = net.subtract(o.getCostTotal())
                     .divide(net, 4, RoundingMode.HALF_UP)
                     .multiply(BigDecimal.valueOf(100));
@@ -78,7 +88,7 @@ public record OrderResponse(
                 o.getStatus().name(), o.getWaiterId(), o.getGuestCount(),
                 o.getSubtotal(), o.getDiscountTotal(), o.getTaxTotal(),
                 o.getTotal(), o.getCostTotal(), margin,
-                !o.hasUnknownCost(),
+                complete,
                 o.getOpenedAt(), o.getSentAt(), o.getClosedAt(),
                 o.getItems().stream().map(OrderResponse::itemOf).toList()
         );

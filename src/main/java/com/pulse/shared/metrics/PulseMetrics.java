@@ -85,7 +85,13 @@ public class PulseMetrics {
         }
     }
 
-    public void setOutboxBacklog(int pending) {
-        outboxBacklog.set(pending);
+    /**
+     * Backlog-u i outbox-it: sa evente presin, të mbledhura nga të
+     * gjithë tenant-ët. Numërohet brenda kontekstit të secilit, sepse
+     * RLS e bën numërimin pa kontekst gjithmonë zero — dhe një matës
+     * që tregon zero kur puna është grumbulluar është më keq se asnjë.
+     */
+    public void setOutboxBacklog(long pending) {
+        outboxBacklog.set((int) Math.min(pending, Integer.MAX_VALUE));
     }
 }

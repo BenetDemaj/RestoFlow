@@ -1,15 +1,12 @@
 package com.pulse.kitchen.service;
 
-import com.pulse.orders.domain.OutboxEvent;
-import com.pulse.orders.repository.OutboxRepository;
 import com.pulse.shared.metrics.PulseMetrics;
 import com.pulse.shared.tenant.TenantContext;
+import com.pulse.tenants.repository.TenantRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.UUID;
@@ -26,86 +23,63 @@ import java.util.UUID;
  *
  * 500ms është kompromisi: mjaftueshëm shpejt sa kuzhinieri ta ndjejë
  * si të menjëhershme, mjaftueshëm rrallë sa të mos ngarkojë databazën.
+ *
+ * PSE PUNOHET TENANT PAS TENANTI
+ *
+ * Tabela outbox_events është nën Row-Level Security si çdo tabelë me
+ * tenant_id (V14). Një proces i planifikuar s'ka kërkesë HTTP, pra as
+ * kontekst tenanti — dhe pa kontekst RLS nuk kthen asnjë rresht. Nuk
+ * gabim, nuk përjashtim: thjesht një listë bosh, që duket njësoj si
+ * "s'ka punë për të bërë".
+ *
+ * Prandaj cikli fillon me listën e tenant-ëve dhe pastaj hyn NJË HERË
+ * për secilin, me kontekstin e vendosur PARA se të nisë transaksioni.
+ * Kjo është kushti që s'mund të shkelet: konteksti duhet të ekzistojë
+ * para se të merret lidhja, jo pasi ajo është marrë.
  */
 @Component
 public class OutboxPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisher.class);
-    private static final int BATCH_SIZE = 50;
 
-    private final OutboxRepository outbox;
-    private final SimpMessagingTemplate messaging;
-    private final KitchenService kitchen;
+    private final TenantRepository tenants;
+    private final OutboxDispatcher dispatcher;
     private final PulseMetrics metrics;
 
-    public OutboxPublisher(OutboxRepository outbox, SimpMessagingTemplate messaging,
-                           KitchenService kitchen, PulseMetrics metrics) {
-        this.outbox = outbox;
-        this.messaging = messaging;
-        this.kitchen = kitchen;
+    public OutboxPublisher(TenantRepository tenants, OutboxDispatcher dispatcher,
+                           PulseMetrics metrics) {
+        this.tenants = tenants;
+        this.dispatcher = dispatcher;
         this.metrics = metrics;
     }
 
-    @Scheduled(fixedDelay = 500)
-    @Transactional
-    public void publishPending() {
-        List<OutboxEvent> pending = outbox.claimPending(BATCH_SIZE);
-
-        // Nëse kjo rri gjithmonë te kufiri i grupit, publisher-i s'po
-        // mban ritmin — dhe kuzhina po merr porositë me vonesë.
-        metrics.setOutboxBacklog(pending.size());
-
-        if (pending.isEmpty()) {
-            return;
-        }
-
-        for (OutboxEvent event : pending) {
-            try {
-                dispatch(event);
-                event.markProcessed();
-            } catch (Exception e) {
-                // Nuk e shënojmë si të përpunuar — do të riprovohet.
-                event.recordFailure(e.getMessage());
-                log.warn("Eventi {} dështoi: {}", event.getId(), e.getMessage());
-            }
-            outbox.save(event);
-        }
-    }
-
     /**
-     * Procesi i planifikuar s'ka kërkesë HTTP, pra as kontekst tenanti.
-     * Pa runAs, RLS do t'i bllokonte leximet e porosive dhe çdo event
-     * do të dështonte pa asnjë arsye të dukshme.
+     * PA @Transactional me qëllim.
+     *
+     * Një transaksion i vetëm rreth gjithçkaje do ta merrte lidhjen këtu,
+     * pa kontekst tenanti, dhe çdo runAs i mëvonshëm do të ishte i kotë:
+     * TenantContext ndryshon vetëm ThreadLocal-in, ndërsa `app.tenant_id`
+     * vendoset një herë të vetme, kur lidhja del nga pool-i.
      */
-    private void dispatch(OutboxEvent event) {
-        TenantContext.runAs(event.getTenantId(), () -> {
-            switch (event.getEventType()) {
-                case "OrderSent" -> {
-                    var ticket = kitchen.ticketFor(event.getAggregateId(),
-                            event.getTenantId());
-                    send(ticket.locationId(), "TICKET_NEW", ticket);
-                }
-                case "OrderCancelled" -> {
-                    var ticket = kitchen.ticketFor(event.getAggregateId(),
-                            event.getTenantId());
-                    send(ticket.locationId(), "TICKET_CANCELLED", event.getAggregateId());
-                }
-                case "OrderClosed" -> {
-                    var ticket = kitchen.ticketFor(event.getAggregateId(),
-                            event.getTenantId());
-                    send(ticket.locationId(), "TICKET_CLOSED", event.getAggregateId());
-                }
-                default -> log.debug("Event i panjohur: {}", event.getEventType());
+    @Scheduled(fixedDelay = 500)
+    public void publishPending() {
+        List<UUID> tenantIds = tenants.findAllIds();
+
+        long backlog = 0;
+
+        for (UUID tenantId : tenantIds) {
+            try {
+                backlog += TenantContext.runAs(tenantId,
+                        () -> dispatcher.publishForTenant(tenantId));
+            } catch (Exception e) {
+                // Një tenant i prishur nuk i ndalon të tjerët.
+                log.warn("Përpunimi i outbox-it dështoi për tenantin {}: {}",
+                        tenantId, e.getMessage());
             }
-        });
-    }
+        }
 
-    private void send(UUID locationId, String type, Object payload) {
-        messaging.convertAndSend(
-                "/topic/kitchen/" + locationId,
-                new KitchenMessage(type, payload));
+        // Nëse kjo nuk zbret kurrë, publisher-i s'po mban ritmin —
+        // dhe kuzhina po merr porositë me vonesë.
+        metrics.setOutboxBacklog(backlog);
     }
-
-    /** Zarfi që merr ekrani: lloji plus të dhënat. */
-    public record KitchenMessage(String type, Object payload) { }
 }
